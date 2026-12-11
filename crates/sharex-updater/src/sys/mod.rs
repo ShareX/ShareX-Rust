@@ -213,6 +213,19 @@ pub fn symlink_metadata(path: &Path) -> Result<std::fs::Metadata> {
     std::fs::symlink_metadata(path).map_err(|error| UpdaterError::Io(format!("reading {}: {error}", path.display())))
 }
 
+/// The metadata of a path without following a link, or nothing when the path is not there.
+///
+/// The kind of the error is asked about and not the words of its message: Windows says "The system cannot find the
+/// file specified." and Linux says "No such file or directory (os error 2)", so a message that is looked for is a
+/// message that is wrong on the next system.
+pub fn symlink_metadata_or_none(path: &Path) -> Result<Option<std::fs::Metadata>> {
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(UpdaterError::Io(format!("reading {}: {error}", path.display()))),
+    }
+}
+
 /// Sets the mode of a file or a folder.
 pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
     platform::set_mode(path, mode)

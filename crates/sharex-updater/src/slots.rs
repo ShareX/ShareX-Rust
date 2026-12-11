@@ -22,6 +22,7 @@ use crate::sys;
 use serde::{Deserialize, Serialize};
 use std::io::Write;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The name of the state file inside the slot root.
 pub const STATE_FILE: &str = "slots.json";
@@ -174,14 +175,9 @@ impl SlotStore {
     pub fn load(&self) -> Result<SlotState> {
         self.check_root()?;
         let path = self.root.join(STATE_FILE);
-        let metadata = match sys::symlink_metadata(&path) {
-            Ok(metadata) => metadata,
-            Err(error) => {
-                if error.message().contains("No such file") {
-                    return Ok(SlotState::default());
-                }
-                return Err(error);
-            }
+        // The kind of the error is asked about and not the words of its message: Windows does not say "No such file".
+        let Some(metadata) = sys::symlink_metadata_or_none(&path)? else {
+            return Ok(SlotState::default());
         };
         if metadata.file_type().is_symlink() {
             return Err(UpdaterError::State(format!("{path:?} is a link")));
@@ -208,7 +204,7 @@ impl SlotStore {
         let bytes = serde_json::to_vec_pretty(state)
             .map_err(|error| UpdaterError::State(format!("the state cannot be written: {error}")))?;
         let path = self.root.join(STATE_FILE);
-        let temp = self.root.join(format!(".{STATE_FILE}.new-{}", std::process::id()));
+        let temp = self.root.join(temp_state_name());
 
         let result = (|| -> Result<()> {
             let mut file = sys::create_private_file(&temp)?;
@@ -338,6 +334,21 @@ impl SlotStore {
     }
 }
 
+/// The name of the temporary file of a write of the state.
+///
+/// The number of the process alone is not enough: a write that was killed leaves its temporary file behind, and the
+/// system hands the same number to the next process, and a write that fails because the file is there would leave the
+/// updater without a state at all. The time and a counter are in the name as well, so two writes never share one.
+fn temp_state_name() -> String {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|since| since.as_nanos())
+        .unwrap_or_default();
+    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+    format!(".{STATE_FILE}.new-{}-{stamp}-{count}", std::process::id())
+}
+
 /// The digest of the bytes of a file.
 pub fn digest_of_file(path: &Path) -> Result<Digest> {
     use sha2::Digest as _;
@@ -363,6 +374,17 @@ mod tests {
     /// The digest of some bytes.
     fn digest(bytes: &[u8]) -> Digest {
         Digest::from_bytes(sha2::Sha256::digest(bytes).into())
+    }
+
+    /// Takes a link to a folder away.
+    ///
+    /// On Windows a link to a folder is taken away with `remove_dir` and not with `remove_file`: a link that is left
+    /// behind makes the next run of the test fail with "AlreadyExists".
+    fn remove_directory_link(path: &Path) {
+        #[cfg(windows)]
+        let _ = std::fs::remove_dir(path);
+        #[cfg(not(windows))]
+        let _ = std::fs::remove_file(path);
     }
 
     /// A slot with a program in it that hashes to what the state says.
@@ -398,6 +420,22 @@ mod tests {
     }
 
     #[test]
+    fn a_stale_temporary_file_of_a_killed_write_does_not_stop_the_next_write() {
+        let store = root("stale-temp");
+        // A write that was killed left its temporary file behind, and the system handed the number of that process
+        // to this one: the write of the state may not fail because of it.
+        let stale = store.root().join(format!(".{STATE_FILE}.new-{}", std::process::id()));
+        std::fs::write(&stale, b"half a state").expect("the stale file is written");
+
+        let mut state = store.load().expect("the state is read");
+        state.active_version = "0.2.0".to_string();
+        store.save(&state).expect("the state is written");
+
+        let read = store.load().expect("the state is read back");
+        assert_eq!(read.active_version, "0.2.0");
+    }
+
+    #[test]
     fn a_state_file_that_is_a_link_is_refused() {
         let store = root("link");
         let target = store.root().join("elsewhere.json");
@@ -418,7 +456,7 @@ mod tests {
         std::fs::create_dir_all(&real).expect("the folder is made");
         let link = std::env::temp_dir().join(format!("sharex-updater-slots-rootlink-{}", std::process::id()));
         // The link itself is taken away, not what it points at: it is a link, not a folder.
-        let _ = std::fs::remove_file(&link);
+        remove_directory_link(&link);
         #[cfg(unix)]
         std::os::unix::fs::symlink(&real, &link).expect("the link is made");
         #[cfg(windows)]
@@ -427,7 +465,7 @@ mod tests {
         let store = SlotStore::new(link.clone());
         let error = store.load().expect_err("the root is a link");
         assert!(matches!(error, UpdaterError::State(_)), "{error}");
-        let _ = std::fs::remove_file(&link);
+        remove_directory_link(&link);
         let _ = std::fs::remove_dir_all(&real);
     }
 

@@ -26,12 +26,22 @@ pub fn set_mode(path: &Path, mode: u32) -> Result<()> {
 }
 
 /// Flushes a folder, so that a rename inside it survives a crash.
+///
+/// macOS does not support flushing a folder: `fsync` on a folder is `EINVAL` there, and on some file systems it
+/// is `ENOTSUP`. The rename inside the folder is atomic without it, so the answer of the system is not a failure.
 pub fn sync_dir(path: &Path) -> Result<()> {
     let folder = File::open(path)
         .map_err(|error| UpdaterError::Io(format!("opening {}: {error}", path.display())))?;
-    folder
-        .sync_all()
-        .map_err(|error| UpdaterError::Io(format!("flushing {}: {error}", path.display())))
+    match folder.sync_all() {
+        Ok(()) => Ok(()),
+        Err(error) if is_not_supported(&error) => Ok(()),
+        Err(error) => Err(UpdaterError::Io(format!("flushing {}: {error}", path.display()))),
+    }
+}
+
+/// Whether the system says it does not support what was asked of it.
+fn is_not_supported(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EINVAL) | Some(libc::ENOTSUP))
 }
 
 /// The folder of the user.

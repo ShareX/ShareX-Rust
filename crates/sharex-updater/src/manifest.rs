@@ -228,16 +228,33 @@ pub struct VerifiedManifest {
     pub expired: bool,
 }
 
+/// The version of the updater that is running.
+///
+/// It is the version of this build: the launcher may be a program of its own, and it is the launcher that tells the
+/// updater which version it is.
+pub fn running_version() -> &'static str {
+    env!("CARGO_PKG_VERSION")
+}
+
 /// Checks the signature of a manifest and reads it, with the keys of this build and the current time.
 pub fn verify(bytes: &[u8], signature: &[u8]) -> Result<VerifiedManifest> {
-    verify_at(bytes, signature, keys::keyring()?, Utc::now())
+    verify_at(bytes, signature, keys::keyring()?, Utc::now(), running_version())
 }
 
 /// Checks the signature of a manifest and reads it.
 ///
 /// The bytes are verified first and the same bytes are parsed afterwards. Nothing is re-serialised in between: a
 /// manifest that is signed as one thing and read as another is a vulnerability, not a style choice.
-pub fn verify_at(bytes: &[u8], signature: &[u8], keyring: &[ReleaseKey], now: DateTime<Utc>) -> Result<VerifiedManifest> {
+///
+/// The version of the updater that reads the manifest is passed in and not read from the build: the manifest says the
+/// oldest updater that may take it, and the launcher may be a program of its own.
+pub fn verify_at(
+    bytes: &[u8],
+    signature: &[u8],
+    keyring: &[ReleaseKey],
+    now: DateTime<Utc>,
+    updater_version: &str,
+) -> Result<VerifiedManifest> {
     let key_bytes: [u8; 64] = signature
         .try_into()
         .map_err(|_| UpdaterError::Signature(format!("the signature is {} bytes, not 64", signature.len())))?;
@@ -290,7 +307,7 @@ pub fn verify_at(bytes: &[u8], signature: &[u8], keyring: &[ReleaseKey], now: Da
         let Some(minimum) = Version::parse(minimum) else {
             return Err(UpdaterError::Manifest(format!("the manifest needs updater {minimum:?}, which is not a version")));
         };
-        let running = Version::parse(env!("CARGO_PKG_VERSION")).unwrap_or_else(|| Version::parse("0.0.0").expect("a version"));
+        let running = Version::parse(updater_version).unwrap_or_else(|| Version::parse("0.0.0").expect("a version"));
         if minimum > running {
             return Err(UpdaterError::NotForUs(format!("this manifest needs updater {minimum}, this one is {running}: update the updater first")));
         }
@@ -452,7 +469,7 @@ mod tests {
     #[test]
     fn a_signed_manifest_is_read() {
         let (bytes, signature) = signed(&manifest_bytes());
-        let verified = verify_at(&bytes, &signature, &test_keyring(), now()).expect("the manifest verifies");
+        let verified = verify_at(&bytes, &signature, &test_keyring(), now(), running_version()).expect("the manifest verifies");
         assert_eq!(verified.manifest.version, "0.3.0");
         assert_eq!(verified.manifest.seq, 17);
         assert_eq!(verified.key_id, "sharex-release-2026-01");
@@ -463,7 +480,7 @@ mod tests {
     fn a_forged_signature_is_refused() {
         let (bytes, mut signature) = signed(&manifest_bytes());
         signature[0] ^= 0xff;
-        let error = verify_at(&bytes, &signature, &test_keyring(), now()).expect_err("the signature is not good");
+        let error = verify_at(&bytes, &signature, &test_keyring(), now(), running_version()).expect_err("the signature is not good");
         assert!(matches!(error, UpdaterError::Signature(_)), "{error}");
     }
 
@@ -474,21 +491,21 @@ mod tests {
         let text = String::from_utf8(bytes.clone()).unwrap();
         let tampered = text.replace("0.3.0", "9.9.9").into_bytes();
         assert_ne!(tampered, bytes);
-        let error = verify_at(&tampered, &signature, &test_keyring(), now()).expect_err("the manifest is not signed");
+        let error = verify_at(&tampered, &signature, &test_keyring(), now(), running_version()).expect_err("the manifest is not signed");
         assert!(matches!(error, UpdaterError::Signature(_)), "{error}");
     }
 
     #[test]
     fn a_signature_of_another_length_is_refused() {
         let (bytes, _) = signed(&manifest_bytes());
-        let error = verify_at(&bytes, &[0u8; 10], &test_keyring(), now()).expect_err("the signature is not 64 bytes");
+        let error = verify_at(&bytes, &[0u8; 10], &test_keyring(), now(), running_version()).expect_err("the signature is not 64 bytes");
         assert!(matches!(error, UpdaterError::Signature(_)), "{error}");
     }
 
     #[test]
     fn an_unknown_key_is_refused() {
         let (bytes, signature) = signed(&manifest_bytes());
-        let error = verify_at(&bytes, &signature, &test_keyring_with_id("some-other-key"), now()).expect_err("the key is not ours");
+        let error = verify_at(&bytes, &signature, &test_keyring_with_id("some-other-key"), now(), running_version()).expect_err("the key is not ours");
         assert!(matches!(error, UpdaterError::UnknownKey(_)), "{error}");
     }
 
@@ -497,7 +514,7 @@ mod tests {
         let (bytes, signature) = signed(&manifest_bytes());
         let mut keys = test_keyring().to_vec();
         keys[0].valid_until = Some("2020-01-01");
-        let error = verify_at(&bytes, &signature, &keys, now()).expect_err("the key is retired");
+        let error = verify_at(&bytes, &signature, &keys, now(), running_version()).expect_err("the key is retired");
         assert!(matches!(error, UpdaterError::UnknownKey(_)), "{error}");
     }
 
@@ -507,7 +524,7 @@ mod tests {
         let text = String::from_utf8(manifest.clone()).unwrap();
         manifest = text.replace("\"seq\": 17", "\"seq\": 17, \"extra\": 1").into_bytes();
         let (bytes, signature) = signed(&manifest);
-        let error = verify_at(&bytes, &signature, &test_keyring(), now()).expect_err("the manifest holds a field we do not know");
+        let error = verify_at(&bytes, &signature, &test_keyring(), now(), running_version()).expect_err("the manifest holds a field we do not know");
         assert!(matches!(error, UpdaterError::Manifest(_)), "{error}");
     }
 
@@ -517,7 +534,7 @@ mod tests {
         let text = String::from_utf8(manifest.clone()).unwrap();
         manifest = text.replace("\"seq\": 17", "\"seq\": 17, \"seq\": 18").into_bytes();
         let (bytes, signature) = signed(&manifest);
-        let error = verify_at(&bytes, &signature, &test_keyring(), now()).expect_err("the manifest holds the same field twice");
+        let error = verify_at(&bytes, &signature, &test_keyring(), now(), running_version()).expect_err("the manifest holds the same field twice");
         assert!(matches!(error, UpdaterError::Manifest(_)), "{error}");
     }
 
@@ -527,7 +544,7 @@ mod tests {
         let text = String::from_utf8(manifest.clone()).unwrap();
         manifest = text.replace("\"product\": \"sharex-rust\"", "\"product\": \"sharex-csharp\"").into_bytes();
         let (bytes, signature) = signed(&manifest);
-        let error = verify_at(&bytes, &signature, &test_keyring(), now()).expect_err("the manifest is for another product");
+        let error = verify_at(&bytes, &signature, &test_keyring(), now(), running_version()).expect_err("the manifest is for another product");
         assert!(matches!(error, UpdaterError::NotForUs(_)), "{error}");
     }
 
@@ -537,7 +554,7 @@ mod tests {
         let text = String::from_utf8(manifest.clone()).unwrap();
         manifest = text.replace("\"schema\": 1", "\"schema\": 2").into_bytes();
         let (bytes, signature) = signed(&manifest);
-        let error = verify_at(&bytes, &signature, &test_keyring(), now()).expect_err("the manifest is another schema");
+        let error = verify_at(&bytes, &signature, &test_keyring(), now(), running_version()).expect_err("the manifest is another schema");
         assert!(matches!(error, UpdaterError::NotForUs(_)), "{error}");
     }
 
@@ -547,7 +564,7 @@ mod tests {
         let text = String::from_utf8(manifest.clone()).unwrap();
         manifest = text.replace("2026-12-11T00:00:00Z", "2026-12-20T00:00:00Z").into_bytes();
         let (bytes, signature) = signed(&manifest);
-        let error = verify_at(&bytes, &signature, &test_keyring(), now()).expect_err("the manifest is dated in the future");
+        let error = verify_at(&bytes, &signature, &test_keyring(), now(), running_version()).expect_err("the manifest is dated in the future");
         assert!(matches!(error, UpdaterError::NotForUs(_)), "{error}");
     }
 
@@ -557,7 +574,7 @@ mod tests {
         let text = String::from_utf8(manifest.clone()).unwrap();
         manifest = text.replace("2027-06-11T00:00:00Z", "2026-01-01T00:00:00Z").into_bytes();
         let (bytes, signature) = signed(&manifest);
-        let verified = verify_at(&bytes, &signature, &test_keyring(), now()).expect("the manifest verifies");
+        let verified = verify_at(&bytes, &signature, &test_keyring(), now(), running_version()).expect("the manifest verifies");
         assert!(verified.expired);
     }
 
@@ -567,7 +584,16 @@ mod tests {
         let text = String::from_utf8(manifest.clone()).unwrap();
         manifest = text.replace("\"min_updater_version\": \"0.2.0\"", "\"min_updater_version\": \"99.0.0\"").into_bytes();
         let (bytes, signature) = signed(&manifest);
-        let error = verify_at(&bytes, &signature, &test_keyring(), now()).expect_err("the manifest needs a newer updater");
+        let error = verify_at(&bytes, &signature, &test_keyring(), now(), running_version()).expect_err("the manifest needs a newer updater");
+        assert!(matches!(error, UpdaterError::NotForUs(_)), "{error}");
+    }
+
+    #[test]
+    fn a_manifest_that_needs_a_newer_updater_than_the_one_that_reads_it_is_refused() {
+        let (bytes, signature) = signed(&manifest_bytes());
+        // The manifest needs updater 0.2.0 and the updater that reads it is 0.1.0: the version of the updater that
+        // runs is passed in, so the rule is the same for every build of it.
+        let error = verify_at(&bytes, &signature, &test_keyring(), now(), "0.1.0").expect_err("the manifest needs a newer updater");
         assert!(matches!(error, UpdaterError::NotForUs(_)), "{error}");
     }
 

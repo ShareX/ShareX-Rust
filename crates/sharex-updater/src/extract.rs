@@ -12,8 +12,8 @@
 //! - Two names that are the same file on Windows or macOS (they differ only in case) refuse the whole archive.
 //! - Only the files the manifest lists are written. Everything else in the archive is ignored, and every file that is
 //!   written is hashed again and compared with the manifest.
-//! - The number of files and the number of bytes are held to a budget, and one file may not be much bigger than the
-//!   manifest says it is.
+//! - The number of files and the number of bytes are held to a budget that is made of the files the manifest
+//!   lists, and no file may be bigger than the manifest says it is.
 
 use crate::error::{Result, UpdaterError};
 use crate::manifest::{Digest, ManifestFile};
@@ -22,13 +22,12 @@ use sha2::{Digest as _, Sha256};
 use std::collections::BTreeMap;
 use std::io::{Cursor, Read, Write};
 use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The most files an archive may hold.
 pub const MAX_FILES: usize = 4096;
-/// The most an archive may unpack to, on top of what its own size allows.
+/// The most an archive may unpack to, on top of what the manifest says it holds.
 pub const MAX_TOTAL_SLACK: u64 = 1024 * 1024;
-/// The most an archive may make one file bigger than it is compressed.
-pub const MAX_COMPRESSION_RATIO: u64 = 50;
 
 /// What an archive may unpack to.
 #[derive(Debug, Clone)]
@@ -40,10 +39,18 @@ pub struct Budget {
 }
 
 impl Budget {
-    /// The budget of an artifact of `size` bytes: five per cent on top of it, plus a megabyte.
-    pub fn for_artifact(size: u64) -> Budget {
+    /// The budget of the files of a payload: the size the manifest says they have, plus a megabyte of slack.
+    ///
+    /// The budget is not made of the size of the download: a payload is compressed, so the bytes that came over the
+    /// wire are fewer than the bytes that are written, and a payload that is compressed well is still a payload.
+    /// What may be written is what the signed manifest lists, and that is what the budget is made of.
+    pub fn for_files(files: &[ManifestFile]) -> Budget {
+        let mut total = 0u64;
+        for file in files {
+            total = total.saturating_add(file.size);
+        }
         Budget {
-            max_total_bytes: size + size / 20 + MAX_TOTAL_SLACK,
+            max_total_bytes: total.saturating_add(MAX_TOTAL_SLACK),
             max_files: MAX_FILES,
         }
     }
@@ -115,6 +122,28 @@ pub fn extract(archive: &[u8], format: ArchiveFormat, files: &[ManifestFile], de
     }
 }
 
+/// Unpacks the files of a payload into a new staging folder of `root`.
+///
+/// The folder is made fresh, the payload is unpacked into it and the folder is given back to be renamed over the
+/// slot. When the unpack fails, the folder is taken away with what was written in it: a half-written payload is not
+/// left in the slot root.
+pub fn extract_into_staging(
+    archive: &[u8],
+    format: ArchiveFormat,
+    files: &[ManifestFile],
+    root: &Path,
+    budget: &Budget,
+) -> Result<(PathBuf, Extracted)> {
+    let staging = create_staging_dir(root)?;
+    match extract(archive, format, files, &staging, budget) {
+        Ok(extracted) => Ok((staging, extracted)),
+        Err(error) => {
+            let _ = sys::remove_dir_all(&staging);
+            Err(error)
+        }
+    }
+}
+
 /// Unpacks a zip file.
 fn extract_zip(archive: &[u8], wanted: &BTreeMap<String, &ManifestFile>, dest: &Path, budget: &Budget) -> Result<Extracted> {
     let mut zip = zip::ZipArchive::new(Cursor::new(archive))
@@ -159,9 +188,16 @@ fn extract_zip(archive: &[u8], wanted: &BTreeMap<String, &ManifestFile>, dest: &
             if total > budget.max_total_bytes {
                 return Err(UpdaterError::Archive(format!("the archive unpacks to more than {} bytes", budget.max_total_bytes)));
             }
-            // A file that is fifty times bigger than it is compressed is a bomb, not a payload.
-            if entry.compressed_size() > 0 && entry.size() > entry.compressed_size().saturating_mul(MAX_COMPRESSION_RATIO) {
-                return Err(UpdaterError::Archive(format!("{key} is far bigger than it is compressed")));
+            // The size of an entry is read from its header and may lie. What the manifest says is what may be written,
+            // so an entry that says it is bigger than that is refused before a byte of it is written. The size of the
+            // download says nothing here: a payload that is compressed well is still a payload.
+            if let Some(file) = wanted.get(key.as_str())
+                && entry.size() > file.size
+            {
+                return Err(UpdaterError::Digest(format!(
+                    "{key} is bigger than the {size} bytes the manifest says",
+                    size = file.size
+                )));
             }
         }
         entries.insert(key, index);
@@ -312,7 +348,9 @@ fn write_entry<R: Read>(
     }
 
     extracted.bytes += writer.written;
-    extracted.files.push(expected.path.clone());
+    // The name that is written is the clean name and not the name of the manifest: a tarball holds "./sharex" and the
+    // manifest may hold "./sharex" as well, and both are the file "sharex".
+    extracted.files.push(relative.to_string_lossy().into_owned());
     Ok(())
 }
 
@@ -410,12 +448,17 @@ fn is_not_a_plain_file(mode: u32) -> bool {
 ///
 /// The folder is inside the slot root and not in `/tmp`: the rename that puts the payload in place has to be on the
 /// same file system to be atomic, and a folder that everybody may write into is not a place to put a payload.
+///
+/// The name holds the number of the process, the time and a counter, so that two folders of one process, and two
+/// folders of two processes that run at the same time, never share a name.
 pub fn create_staging_dir(root: &Path) -> Result<PathBuf> {
+    static COUNTER: AtomicU64 = AtomicU64::new(0);
     let stamp = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map(|since| since.as_nanos())
         .unwrap_or_default();
-    let path = root.join(format!(".staging-{}-{stamp}", std::process::id()));
+    let count = COUNTER.fetch_add(1, Ordering::Relaxed);
+    let path = root.join(format!(".staging-{}-{stamp}-{count}", std::process::id()));
     sys::create_dir_with_mode(&path, sys::SLOT_DIR)?;
     Ok(path)
 }
@@ -442,6 +485,19 @@ mod tests {
             writer.start_file(*name, options).expect("the entry starts");
             writer.write_all(bytes).expect("the entry is written");
         }
+        writer.finish().expect("the archive is finished").into_inner()
+    }
+
+    /// A zip file with one entry of many zeros, compressed well.
+    ///
+    /// The payload of a release holds models and libraries that compress well: a payload that is much bigger than
+    /// its download is normal and not an attack.
+    fn zip_of_zeros(name: &str, size: usize) -> Vec<u8> {
+        let mut writer = zip::ZipWriter::new(Cursor::new(Vec::new()));
+        let options: zip::write::FileOptions<'_, '_, ()> =
+            zip::write::SimpleFileOptions::default().compression_method(zip::CompressionMethod::Deflated);
+        writer.start_file(name, options).expect("the entry starts");
+        writer.write_all(&vec![0u8; size]).expect("the entry is written");
         writer.finish().expect("the archive is finished").into_inner()
     }
 
@@ -475,7 +531,7 @@ mod tests {
         let archive = zip_of(&[("sharex", b"the app"), ("Models/model.onnx", b"the model"), ("readme.txt", b"not wanted")]);
         let files = vec![file("sharex", b"the app"), file("Models/model.onnx", b"the model")];
         let dest = temp_dir("unpacked");
-        let budget = Budget::for_artifact(archive.len() as u64);
+        let budget = Budget::for_files(&files);
         let extracted = extract(&archive, ArchiveFormat::Zip, &files, &dest, &budget).expect("the payload unpacks");
         assert_eq!(extracted.files.len(), 2);
         assert_eq!(std::fs::read(dest.join("sharex")).unwrap(), b"the app");
@@ -490,7 +546,7 @@ mod tests {
             let archive = zip_of(&[(name, b"x")]);
             let files = vec![file(name, b"x")];
             let dest = temp_dir("slip");
-            let budget = Budget::for_artifact(archive.len() as u64);
+            let budget = Budget::for_files(&files);
             let error = extract(&archive, ArchiveFormat::Zip, &files, &dest, &budget).expect_err("the name points outside");
             assert!(matches!(error, UpdaterError::Archive(_)), "{name}: {error}");
         }
@@ -506,7 +562,7 @@ mod tests {
         let archive = writer.finish().expect("the archive is finished").into_inner();
         let files = vec![file("link", b"/etc/passwd")];
         let dest = temp_dir("symlink");
-        let budget = Budget::for_artifact(archive.len() as u64);
+        let budget = Budget::for_files(&files);
         let error = extract(&archive, ArchiveFormat::Zip, &files, &dest, &budget).expect_err("the archive holds a link");
         assert!(matches!(error, UpdaterError::Archive(_)), "{error}");
     }
@@ -525,7 +581,7 @@ mod tests {
         let archive = writer.finish().expect("the archive is finished").into_inner();
         let files = vec![file("pipe", b"x")];
         let dest = temp_dir("special-file");
-        let budget = Budget::for_artifact(archive.len() as u64);
+        let budget = Budget::for_files(&files);
         let error = extract(&archive, ArchiveFormat::Zip, &files, &dest, &budget).expect_err("the archive holds a pipe");
         assert!(matches!(error, UpdaterError::Archive(_)), "{error}");
     }
@@ -549,7 +605,7 @@ mod tests {
             let archive = zip_of(&[(name, b"x")]);
             let files = vec![file(name, b"x")];
             let dest = temp_dir("windows-names");
-            let budget = Budget::for_artifact(archive.len() as u64);
+            let budget = Budget::for_files(&files);
             let error = extract(&archive, ArchiveFormat::Zip, &files, &dest, &budget).expect_err("the name is not read the same everywhere");
             assert!(matches!(error, UpdaterError::Archive(_)), "{name}: {error}");
         }
@@ -560,7 +616,7 @@ mod tests {
         let archive = zip_of(&[("Models/Model.onnx", b"a"), ("models/model.onnx", b"b")]);
         let files = vec![file("Models/Model.onnx", b"a")];
         let dest = temp_dir("case");
-        let budget = Budget::for_artifact(archive.len() as u64);
+        let budget = Budget::for_files(&files);
         let error = extract(&archive, ArchiveFormat::Zip, &files, &dest, &budget).expect_err("the names are the same file");
         assert!(matches!(error, UpdaterError::Archive(_)), "{error}");
     }
@@ -570,7 +626,7 @@ mod tests {
         let archive = zip_of(&[("sharex", b"the app")]);
         let files = vec![file("sharex", b"something else")];
         let dest = temp_dir("digest");
-        let budget = Budget::for_artifact(archive.len() as u64);
+        let budget = Budget::for_files(&files);
         let error = extract(&archive, ArchiveFormat::Zip, &files, &dest, &budget).expect_err("the file is not what the manifest says");
         assert!(matches!(error, UpdaterError::Digest(_)), "{error}");
     }
@@ -580,9 +636,10 @@ mod tests {
         let archive = zip_of(&[("sharex", b"the app is longer")]);
         let mut manifest_file = file("sharex", b"the app");
         manifest_file.size = 4;
+        let files = vec![manifest_file];
         let dest = temp_dir("size");
-        let budget = Budget::for_artifact(archive.len() as u64);
-        let error = extract(&archive, ArchiveFormat::Zip, &[manifest_file], &dest, &budget).expect_err("the file is too big");
+        let budget = Budget::for_files(&files);
+        let error = extract(&archive, ArchiveFormat::Zip, &files, &dest, &budget).expect_err("the file is too big");
         assert!(matches!(error, UpdaterError::Digest(_)), "{error}");
     }
 
@@ -591,7 +648,7 @@ mod tests {
         let archive = zip_of(&[("sharex", b"the app")]);
         let files = vec![file("sharex", b"the app"), file("missing", b"x")];
         let dest = temp_dir("missing");
-        let budget = Budget::for_artifact(archive.len() as u64);
+        let budget = Budget::for_files(&files);
         let error = extract(&archive, ArchiveFormat::Zip, &files, &dest, &budget).expect_err("the archive does not hold the file");
         assert!(matches!(error, UpdaterError::Archive(_)), "{error}");
     }
@@ -611,7 +668,7 @@ mod tests {
         let archive = tar_of(&[("./sharex", b"the app"), ("./Models/model.onnx", b"the model")]);
         let files = vec![file("sharex", b"the app"), file("Models/model.onnx", b"the model")];
         let dest = temp_dir("tar");
-        let budget = Budget::for_artifact(archive.len() as u64);
+        let budget = Budget::for_files(&files);
         let extracted = extract(&archive, ArchiveFormat::TarGz, &files, &dest, &budget).expect("the tarball unpacks");
         assert_eq!(extracted.files.len(), 2);
         assert_eq!(std::fs::read(dest.join("sharex")).unwrap(), b"the app");
@@ -634,7 +691,7 @@ mod tests {
         encoder.write_all(&tarball).expect("the tarball is compressed");
         let archive = encoder.finish().expect("the compression is finished");
         let dest = temp_dir("tar-link");
-        let budget = Budget::for_artifact(archive.len() as u64);
+        let budget = Budget::for_files(&[]);
         let error = extract(&archive, ArchiveFormat::TarGz, &[], &dest, &budget).expect_err("the tarball holds a link");
         assert!(matches!(error, UpdaterError::Archive(_)), "{error}");
     }
@@ -665,5 +722,63 @@ mod tests {
         assert!(first.is_dir());
         let second = create_staging_dir(&root).expect("the second folder is made");
         assert_ne!(first, second);
+    }
+
+    #[test]
+    fn a_payload_that_expands_a_lot_is_unpacked() {
+        // The budget is made of the files the manifest lists and not of the size of the download: four megabytes of
+        // zeros come in a few kilobytes and are still the payload the manifest signed.
+        let bytes = vec![0u8; 4 * 1024 * 1024];
+        let archive = zip_of_zeros("sharex", bytes.len());
+        assert!(archive.len() < 64 * 1024, "the payload is compressed well");
+        let files = vec![file("sharex", &bytes)];
+        let dest = temp_dir("compressible");
+        let budget = Budget::for_files(&files);
+        let extracted = extract(&archive, ArchiveFormat::Zip, &files, &dest, &budget).expect("the payload unpacks");
+        assert_eq!(extracted.files, vec!["sharex".to_string()]);
+        assert_eq!(std::fs::read(dest.join("sharex")).unwrap().len(), bytes.len());
+    }
+
+    #[test]
+    fn the_files_of_a_tarball_are_unpacked_with_their_clean_names() {
+        // The manifest and the tarball may both write "./sharex": the file that is written is "sharex".
+        let archive = tar_of(&[("./sharex", b"the app")]);
+        let files = vec![file("./sharex", b"the app")];
+        let dest = temp_dir("tar-clean-names");
+        let budget = Budget::for_files(&files);
+        let extracted = extract(&archive, ArchiveFormat::TarGz, &files, &dest, &budget).expect("the tarball unpacks");
+        assert_eq!(extracted.files, vec!["sharex".to_string()]);
+        assert_eq!(std::fs::read(dest.join("sharex")).unwrap(), b"the app");
+    }
+
+    #[test]
+    fn a_payload_is_unpacked_into_a_new_staging_folder() {
+        let root = temp_dir("staging-payload");
+        let archive = zip_of(&[("sharex", b"the app")]);
+        let files = vec![file("sharex", b"the app")];
+        let budget = Budget::for_files(&files);
+        let (staging, extracted) = extract_into_staging(&archive, ArchiveFormat::Zip, &files, &root, &budget)
+            .expect("the payload unpacks");
+        assert!(staging.starts_with(&root));
+        assert_eq!(extracted.files, vec!["sharex".to_string()]);
+        assert_eq!(std::fs::read(staging.join("sharex")).unwrap(), b"the app");
+    }
+
+    #[test]
+    fn a_failed_unpack_leaves_no_staging_folder_behind() {
+        let root = temp_dir("staging-failed");
+        let archive = zip_of(&[("sharex", b"the app")]);
+        let files = vec![file("sharex", b"something else")];
+        let budget = Budget::for_files(&files);
+        let error = extract_into_staging(&archive, ArchiveFormat::Zip, &files, &root, &budget)
+            .expect_err("the file is not what the manifest says");
+        assert!(matches!(error, UpdaterError::Digest(_)), "{error}");
+        // The folder of a failed unpack is taken away with what was written in it.
+        let leftovers: Vec<_> = std::fs::read_dir(&root)
+            .expect("the root is read")
+            .filter_map(|entry| entry.ok())
+            .filter(|entry| entry.file_name().to_string_lossy().starts_with(".staging-"))
+            .collect();
+        assert!(leftovers.is_empty(), "the staging folder is still there");
     }
 }
