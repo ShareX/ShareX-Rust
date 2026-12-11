@@ -32,7 +32,7 @@ pub const LAUNCHER_PATH_ENV: &str = sharex_updater::sys::LAUNCHER_PATH_ENV;
 pub const SLOT_ROOT_ENV: &str = sharex_updater::sys::SLOT_ROOT_ENV;
 
 /// The name of the environment variable that holds the slot that is running.
-pub const ACTIVE_SLOT_ENV: &str = "SHAREX_ACTIVE_SLOT";
+pub const ACTIVE_SLOT_ENV: &str = sharex_updater::sys::ACTIVE_SLOT_ENV;
 
 /// What the launcher started.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -90,9 +90,14 @@ pub fn launch(root: &Path, launcher: &Path, arguments: &[String]) -> Result<Laun
 
     // The payload that waits is tried. When it has failed twice, it goes on the skiplist and the old slot runs.
     let plan = store.begin_boot(&mut state)?;
-    let (slot, version, expected) = match plan {
-        Some(plan) => (plan.slot, plan.version, Some(plan.exe_sha256)),
-        None => (state.active, state.active_version.clone(), state.active_sha256),
+    let (slot, version, expected, exe_rel_path) = match plan {
+        Some(plan) => (plan.slot, plan.version, Some(plan.exe_sha256), plan.exe_rel_path),
+        None => (
+            state.active,
+            state.active_version.clone(),
+            state.active_sha256,
+            state.active_exe_rel_path.clone(),
+        ),
     };
 
     // The digest of the program is checked right before it is started: between the moment the payload was
@@ -102,22 +107,33 @@ pub fn launch(root: &Path, launcher: &Path, arguments: &[String]) -> Result<Laun
         None => {
             // A root that the updater never wrote has no digest for its slot. The digest of the program that is
             // there is remembered, and every start after this one is checked against it.
-            let digest = digest_of_file(&store.executable_of(slot))?;
+            let resolved = store.resolve_executable(slot, exe_rel_path.as_deref())?;
+            let digest = digest_of_file(&resolved)?;
             store.remember_active_digest(&mut state, digest)?;
             digest
         }
     };
-    let executable = store.verify_executable(slot, &expected)?;
+    let executable = store.verify_executable_at(slot, exe_rel_path.as_deref(), &expected)?;
 
-    // The program is started in the folder of its slot, with the launcher as its anchor.
+    // The program is started in the folder of its executable (the slot root or nested app folder), with the
+    // launcher as its anchor.
     let environment = child_environment(launcher, root, slot);
-    let code = sys::run(&executable, arguments, &store.slot_dir(slot), &environment)?;
+    let slot_dir = store.slot_dir(slot);
+    let working_dir = executable.parent().unwrap_or(&slot_dir);
+    let code = sys::run(&executable, arguments, working_dir, &environment)?;
 
-    // A program that ended well proved that its slot is good: it becomes the active one, and the slot it
-    // replaced is taken away at the next start.
+    // A program that ended well proved that its slot is good: reload the state first so a newer update staged
+    // while this process ran is never overwritten with stale boot-time state.
     let healthy = code == 0;
     if healthy {
-        let _ = store.mark_healthy(&mut state);
+        let mut current = store.load()?;
+        if current
+            .pending
+            .as_ref()
+            .is_some_and(|pending| pending.slot == slot && pending.version == version)
+        {
+            let _ = store.mark_healthy(&mut current);
+        }
     }
 
     Ok(Launch {

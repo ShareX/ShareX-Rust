@@ -858,25 +858,31 @@ fn promote_launcher_slot(cx: &mut App) {
     let Some(root) = std::env::var_os(sharex_updater::sys::SLOT_ROOT_ENV).filter(|value| !value.is_empty()) else {
         return;
     };
+    let Some(active_slot) = std::env::var_os(sharex_updater::sys::ACTIVE_SLOT_ENV)
+        .and_then(|value| value.into_string().ok())
+        .filter(|value| !value.is_empty())
+    else {
+        return;
+    };
     let root = PathBuf::from(root);
-    cx.spawn(async move |cx| {
-        // Five seconds after the start: the windows are open and the settings are read, so a program that is
-        // going to fail has failed by now.
-        cx.background_executor().timer(Duration::from_secs(5)).await;
-        let promoted = cx.update(|_| mark_slot_healthy(&root));
-        if let Some(slot) = promoted {
-            log::info!("the new slot is healthy; the slot {slot:?} is left over");
-        }
-    })
-    .detach();
+    let executor = cx.background_executor().clone();
+    cx.background_executor()
+        .spawn(async move {
+            // Five seconds after the start: the windows are open and the settings are read, so a program that is
+            // going to fail has failed by now.
+            executor.timer(Duration::from_secs(5)).await;
+            if let Some(slot) = mark_slot_healthy(&root, &active_slot) {
+                log::info!("the new slot is healthy; the slot {slot:?} is left over");
+            }
+        })
+        .detach();
 }
 
 /// Marks the slot that is running as healthy, in the state of the slots.
 ///
-/// The state file is the launcher's: the program that runs in a slot only says that it is good, and the launcher
-/// does the promotion. When the state cannot be read or written the slot stays as it is: the launcher rolls back
-/// a slot that never says that it is good, and that is the safe side of a failure here.
-fn mark_slot_healthy(root: &Path) -> Option<Slot> {
+/// Only promotes when the pending slot matches `active_slot` and has been attempted at least once, so a newly
+/// staged update in the other slot (with `attempts == 0`) is never prematurely promoted.
+fn mark_slot_healthy(root: &Path, active_slot: &str) -> Option<Slot> {
     let store = SlotStore::new(root.to_path_buf());
     let mut state = match store.load() {
         Ok(state) => state,
@@ -885,6 +891,13 @@ fn mark_slot_healthy(root: &Path) -> Option<Slot> {
             return None;
         }
     };
+    if !state
+        .pending
+        .as_ref()
+        .is_some_and(|pending| pending.slot.directory() == active_slot && pending.attempts > 0)
+    {
+        return None;
+    }
     match store.mark_healthy(&mut state) {
         Ok(slot) => slot,
         Err(error) => {

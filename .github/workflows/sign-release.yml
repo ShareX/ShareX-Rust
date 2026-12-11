@@ -20,9 +20,6 @@ concurrency:
   group: sign-release-${{ inputs.tag }}
   cancel-in-progress: false
 
-# The protected environment: the key of the release is here, and only here.
-environment: release-signing
-
 # The workflow reads the public key of the app and writes the signature to the release. Nothing else.
 permissions:
   contents: write
@@ -31,6 +28,8 @@ jobs:
   sign:
     name: Sign the release manifest
     runs-on: ubuntu-24.04
+    # The protected environment: the key of the release is here, and only here.
+    environment: release-signing
     steps:
       # The public key the app bakes in is what the signature is checked against, so it comes from the branch that
       # holds it and not from the release. The action is pinned to a commit: a tag that moves under a workflow that

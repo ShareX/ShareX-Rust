@@ -67,6 +67,11 @@ pub fn program_files() -> Option<PathBuf> {
     None
 }
 
+/// Windows keeps this; a Unix system has no such folder.
+pub fn program_files_x86() -> Option<PathBuf> {
+    None
+}
+
 /// The AppImage that is running, when the program is one.
 pub fn appimage_path() -> Option<PathBuf> {
     std::env::var_os("APPIMAGE").map(PathBuf::from).filter(|path| !path.as_os_str().is_empty())
@@ -82,14 +87,21 @@ pub fn is_snap() -> bool {
     std::env::var_os("SNAP").is_some_and(|value| !value.is_empty())
 }
 
-/// The Apple team the bundle is signed with.
+/// The Apple team the running bundle is signed with.
 ///
-/// A build that was signed with Developer ID has the team in the environment of the build; a build that was not
-/// signed at all has none, and may not swap its bundle.
+/// Reads the Developer ID team from the running `.app` bundle at runtime via `codesign`; a build that is not
+/// inside a bundle or is not signed with Developer ID has none, and may not swap its bundle.
 pub fn macos_team_id() -> Option<String> {
     #[cfg(target_os = "macos")]
     {
-        option_env!("MACOS_TEAM_ID").map(|team| team.to_string())
+        let exe = std::env::current_exe().ok()?;
+        let bundle = exe.ancestors().find(|ancestor| {
+            ancestor
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".app"))
+        })?;
+        macos_team_id_of(bundle).ok().flatten()
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -106,16 +118,28 @@ pub fn is_reparse_point(metadata: &std::fs::Metadata) -> bool {
 
 /// Whether the folder can be written by the user.
 pub fn is_writable_dir(path: &Path) -> Result<bool> {
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
+
     let metadata = std::fs::metadata(path)
         .map_err(|error| UpdaterError::Io(format!("reading {}: {error}", path.display())))?;
-    Ok(metadata.is_dir() && metadata.permissions().mode() & 0o200 != 0)
+    if !metadata.is_dir() {
+        return Ok(false);
+    }
+    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        return Ok(false);
+    };
+    Ok(unsafe { libc::access(c_path.as_ptr(), libc::W_OK | libc::X_OK) == 0 })
 }
 
 /// Whether the folder may be written by anybody else as well.
+///
+/// Rejects world-writable folders (`0o002`), without rejecting standard Ubuntu/Fedora user-private-group folders
+/// (`0o775` from `umask 0002`).
 pub fn is_world_writable(path: &Path) -> Result<bool> {
     let metadata = std::fs::metadata(path)
         .map_err(|error| UpdaterError::Io(format!("reading {}: {error}", path.display())))?;
-    Ok(metadata.permissions().mode() & 0o022 != 0)
+    Ok(metadata.permissions().mode() & 0o002 != 0)
 }
 
 /// Whether the file or folder belongs to the user that runs the updater.
@@ -128,42 +152,17 @@ pub fn is_owned_by_user(path: &Path) -> Result<bool> {
 
 /// Whether the folder is on a mount that is read only.
 ///
-/// A folder that cannot be written is not a folder to swap a program in, whatever its mode says.
+/// Uses `statvfs` on both Linux and macOS so read-only DMGs and subdirectories under read-only mounts are caught.
 pub fn is_read_only_mount(path: &Path) -> bool {
-    #[cfg(target_os = "linux")]
-    {
-        let Ok(mounts) = std::fs::read_to_string("/proc/self/mountinfo") else {
-            return false;
-        };
-        let wanted = std::fs::canonicalize(path).unwrap_or_else(|_| path.to_path_buf());
-        for line in mounts.lines() {
-            let Some(mount_point) = mount_point_of(line) else { continue };
-            if Path::new(&mount_point) != wanted {
-                continue;
-            }
-            let options = line.split_whitespace().nth(5).unwrap_or_default();
-            if options.split(',').any(|option| option == "ro") {
-                return true;
-            }
-        }
-        false
-    }
-    #[cfg(not(target_os = "linux"))]
-    {
-        let _ = path;
-        false
-    }
-}
+    use std::ffi::CString;
+    use std::os::unix::ffi::OsStrExt;
 
-/// The place a mount is mounted on, with the spaces of the name put back.
-#[cfg(target_os = "linux")]
-fn mount_point_of(line: &str) -> Option<String> {
-    let mut fields = line.split_whitespace();
-    for _ in 0..4 {
-        fields.next()?;
-    }
-    let mount_point = fields.next()?;
-    Some(mount_point.replace("\\040", " "))
+    let Ok(c_path) = CString::new(path.as_os_str().as_bytes()) else {
+        return false;
+    };
+    let mut stat: libc::statvfs = unsafe { std::mem::zeroed() };
+    let ok = unsafe { libc::statvfs(c_path.as_ptr(), &mut stat) == 0 };
+    ok && (stat.f_flag as u64 & libc::ST_RDONLY as u64) != 0
 }
 
 /// Starts the installer of a release.
@@ -212,11 +211,30 @@ pub fn macos_verify_signature(app: &Path) -> Result<()> {
     }
 }
 
+/// Parses the Developer ID team identifier from `codesign -dv --verbose=4` output.
+///
+/// Requires both an `Authority=Developer ID Application:` line and a non-empty `TeamIdentifier=` (not `"not set"`).
+#[cfg(any(target_os = "macos", test))]
+fn parse_macos_developer_id_team(text: &str) -> Option<String> {
+    let mut has_developer_id = false;
+    let mut team_id = None;
+    for line in text.lines() {
+        if line.starts_with("Authority=Developer ID Application:") {
+            has_developer_id = true;
+        } else if let Some(team) = line.strip_prefix("TeamIdentifier=") {
+            let team = team.trim();
+            if !team.is_empty() && team != "not set" {
+                team_id = Some(team.to_string());
+            }
+        }
+    }
+    if has_developer_id { team_id } else { None }
+}
+
 /// The Apple team the bundle is signed with.
 ///
-/// The information is on the error stream of `codesign -dv`, and only the team id counts: the name of the
-/// certificate and its common name can be anything. A bundle that is signed ad hoc has no team, and
-/// `codesign` says so with "not set".
+/// The information is on the error stream of `codesign -dv`. Requires the command to succeed, an
+/// `Authority=Developer ID Application:` line, and a `TeamIdentifier=` that is not `"not set"`.
 pub fn macos_team_id_of(app: &Path) -> Result<Option<String>> {
     #[cfg(target_os = "macos")]
     {
@@ -225,18 +243,11 @@ pub fn macos_team_id_of(app: &Path) -> Result<Option<String>> {
             .arg(app)
             .output()
             .map_err(|error| UpdaterError::Io(format!("running codesign: {error}")))?;
-        let text = String::from_utf8_lossy(&output.stderr).into_owned();
-        for line in text.lines() {
-            if let Some(team) = line.strip_prefix("TeamIdentifier=") {
-                let team = team.trim();
-                // An ad hoc bundle has no team: `codesign` writes "not set" for it.
-                if !team.is_empty() && team != "not set" {
-                    return Ok(Some(team.to_string()));
-                }
-            }
+        if !output.status.success() {
+            return Ok(None);
         }
-        // An ad hoc bundle has no team: it is not signed with Developer ID.
-        Ok(None)
+        let text = String::from_utf8_lossy(&output.stderr);
+        Ok(parse_macos_developer_id_team(&text))
     }
     #[cfg(not(target_os = "macos"))]
     {
@@ -245,18 +256,21 @@ pub fn macos_team_id_of(app: &Path) -> Result<Option<String>> {
     }
 }
 
-/// Whether the bundle is notarized: the stapler says so.
+/// Whether the bundle is accepted by macOS Gatekeeper (notarized Developer ID).
+///
+/// Uses `/usr/bin/spctl` instead of `/usr/bin/xcrun stapler` so end-user Macs without Xcode Command Line Tools
+/// do not trigger an interactive install dialog.
 pub fn macos_verify_notarization(app: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let output = std::process::Command::new("/usr/bin/xcrun")
-            .args(["stapler", "validate"])
+        let output = std::process::Command::new("/usr/bin/spctl")
+            .args(["--assess", "--type", "execute", "--verbose"])
             .arg(app)
             .output()
-            .map_err(|error| UpdaterError::Io(format!("running the stapler: {error}")))?;
+            .map_err(|error| UpdaterError::Io(format!("running spctl: {error}")))?;
         if !output.status.success() {
             return Err(UpdaterError::State(format!(
-                "{} is not notarized: {}",
+                "{} is not accepted by Gatekeeper: {}",
                 app.display(),
                 String::from_utf8_lossy(&output.stderr).trim()
             )));
@@ -327,7 +341,28 @@ mod tests {
         let metadata = std::fs::metadata(&file).expect("the file is read");
         assert_eq!(metadata.permissions().mode() & 0o777, 0o600);
         assert!(is_owned_by_user(&file).expect("the owner is read"));
-        assert!(!is_world_writable(&folder).expect("the mode is read"));
+        set_mode(&folder, 0o775).expect("the mode is set");
+        assert!(!is_world_writable(&folder).expect("0775 is not world writable"));
+        set_mode(&folder, 0o777).expect("the mode is set");
+        assert!(is_world_writable(&folder).expect("0777 is world writable"));
+        set_mode(&folder, 0o755).expect("the mode is restored");
         let _ = std::fs::remove_dir_all(&folder);
+    }
+
+    #[test]
+    fn developer_id_team_requires_developer_id_authority() {
+        let valid = "Authority=Developer ID Application: Example Corp (ABCDE12345)
+TeamIdentifier=ABCDE12345
+";
+        assert_eq!(parse_macos_developer_id_team(valid).as_deref(), Some("ABCDE12345"));
+
+        let apple_dev = "Authority=Apple Development: Dev (ABCDE12345)
+TeamIdentifier=ABCDE12345
+";
+        assert_eq!(parse_macos_developer_id_team(apple_dev), None);
+
+        let adhoc = "TeamIdentifier=not set
+";
+        assert_eq!(parse_macos_developer_id_team(adhoc), None);
     }
 }

@@ -73,6 +73,10 @@ pub struct PendingSlot {
     pub max_attempts: u32,
     /// What the program of the slot must hash to.
     pub exe_sha256: Digest,
+    /// Relative path of the executable inside the slot (for example `ShareX-0.3.0-linux-x64/app/sharex`).
+    /// Defaults to `sys::slot_executable_name()` when absent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub exe_rel_path: Option<String>,
 }
 
 /// The state of the slots: what is written in the state file.
@@ -91,6 +95,9 @@ pub struct SlotState {
     /// checks it from then on.
     #[serde(default)]
     pub active_sha256: Option<Digest>,
+    /// Relative path of the executable inside the active slot, when it is not at the top of the slot.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub active_exe_rel_path: Option<String>,
     /// The number of the last manifest that was taken.
     pub last_seq: u64,
     /// The slot that is being tried, when there is one.
@@ -107,6 +114,7 @@ impl Default for SlotState {
             active: Slot::A,
             active_version: "0.0.0".to_string(),
             active_sha256: None,
+            active_exe_rel_path: None,
             last_seq: 0,
             pending: None,
             failed_versions: Vec::new(),
@@ -130,6 +138,8 @@ pub struct BootPlan {
     pub version: String,
     /// The program to start.
     pub exe_path: PathBuf,
+    /// Relative path of the program inside the slot, when it is not at the top of the slot.
+    pub exe_rel_path: Option<String>,
     /// What that program must hash to.
     pub exe_sha256: Digest,
 }
@@ -156,9 +166,40 @@ impl SlotStore {
         self.root.join(slot.directory())
     }
 
-    /// The program of a slot.
+    /// The program of a slot at the default top-level path.
     pub fn executable_of(&self, slot: Slot) -> PathBuf {
         self.slot_dir(slot).join(sys::slot_executable_name())
+    }
+
+    /// The program of a slot at `exe_rel_path`, or the default top-level path when `None`.
+    pub fn executable_path(&self, slot: Slot, exe_rel_path: Option<&str>) -> Result<PathBuf> {
+        let rel = match exe_rel_path {
+            Some(rel) => validate_exe_rel_path(rel)?,
+            None => PathBuf::from(sys::slot_executable_name()),
+        };
+        Ok(self.slot_dir(slot).join(rel))
+    }
+
+    /// Finds the program of a slot when `exe_rel_path` may not be recorded yet (e.g. a first-run Linux tarball
+    /// unpacked as `<slot>/ShareX-*-linux-*/app/sharex`).
+    pub fn resolve_executable(&self, slot: Slot, exe_rel_path: Option<&str>) -> Result<PathBuf> {
+        if let Some(rel) = exe_rel_path {
+            return self.executable_path(slot, Some(rel));
+        }
+        let direct = self.executable_of(slot);
+        if sys::symlink_metadata_or_none(&direct)?.is_some() {
+            return Ok(direct);
+        }
+        let slot_dir = self.slot_dir(slot);
+        if let Ok(entries) = std::fs::read_dir(&slot_dir) {
+            for entry in entries.filter_map(std::result::Result::ok) {
+                let candidate = entry.path().join("app").join(sys::slot_executable_name());
+                if sys::symlink_metadata_or_none(&candidate)?.is_some_and(|m| m.is_file()) {
+                    return Ok(candidate);
+                }
+            }
+        }
+        Ok(direct)
     }
 
     /// Checks that the root may be used for slots.
@@ -243,11 +284,32 @@ impl SlotStore {
         seq: u64,
         exe_sha256: Digest,
     ) -> Result<()> {
+        self.stage_complete_with_path(state, slot, version, seq, exe_sha256, None)
+    }
+
+    /// Like [`Self::stage_complete`], recording a relative executable path inside the slot when the payload
+    /// unpacks the binary beneath a subdirectory (such as `ShareX-*-linux-*/app/sharex`).
+    pub fn stage_complete_with_path(
+        &self,
+        state: &mut SlotState,
+        slot: Slot,
+        version: &str,
+        seq: u64,
+        exe_sha256: Digest,
+        exe_rel_path: Option<&str>,
+    ) -> Result<()> {
         if slot == state.active {
             return Err(UpdaterError::State(format!(
                 "the active slot {slot:?} may not hold the new payload"
             )));
         }
+        let exe_rel_path = match exe_rel_path {
+            Some(rel) => {
+                validate_exe_rel_path(rel)?;
+                Some(rel.to_string())
+            }
+            None => None,
+        };
         state.pending = Some(PendingSlot {
             slot,
             version: version.to_string(),
@@ -255,6 +317,7 @@ impl SlotStore {
             attempts: 0,
             max_attempts: MAX_ATTEMPTS,
             exe_sha256,
+            exe_rel_path,
         });
         self.save(state)
     }
@@ -277,6 +340,7 @@ impl SlotStore {
             self.save(state)?;
             return Ok(None);
         }
+        let exe_path = self.executable_path(pending.slot, pending.exe_rel_path.as_deref())?;
         if let Some(current) = state.pending.as_mut() {
             current.attempts += 1;
         }
@@ -285,7 +349,8 @@ impl SlotStore {
         Ok(Some(BootPlan {
             slot: pending.slot,
             version: pending.version,
-            exe_path: self.executable_of(pending.slot),
+            exe_path,
+            exe_rel_path: pending.exe_rel_path,
             exe_sha256: pending.exe_sha256,
         }))
     }
@@ -305,6 +370,7 @@ impl SlotStore {
         // The digest of the new slot comes with it, so that the next start hashes the program of the active
         // slot again and refuses it when it is not the one that was signed.
         state.active_sha256 = Some(pending.exe_sha256);
+        state.active_exe_rel_path = pending.exe_rel_path;
         state.last_seq = state.last_seq.max(pending.seq);
         self.save(state)?;
         Ok(Some(old))
@@ -325,7 +391,22 @@ impl SlotStore {
     /// This is done right before the program is started and not when the payload was unpacked: between the two lies
     /// the window somebody of the same user waits in.
     pub fn verify_executable(&self, slot: Slot, expected: &Digest) -> Result<PathBuf> {
-        let path = self.executable_of(slot);
+        self.verify_executable_at(slot, None, expected)
+    }
+
+    /// Checks that the program of a slot (at `exe_rel_path` or default) has no symlink/junction components
+    /// inside `self.root` and hashes to `expected`.
+    pub fn verify_executable_at(
+        &self,
+        slot: Slot,
+        exe_rel_path: Option<&str>,
+        expected: &Digest,
+    ) -> Result<PathBuf> {
+        let path = self.resolve_executable(slot, exe_rel_path)?;
+        let relative = path
+            .strip_prefix(&self.root)
+            .map_err(|_| UpdaterError::State(format!("{path:?} is outside {}", self.root.display())))?;
+        sys::assert_no_symlink_under(&self.root, relative)?;
         let metadata = sys::symlink_metadata(&path)?;
         if metadata.file_type().is_symlink() {
             return Err(UpdaterError::State(format!("{path:?} is a link")));
@@ -369,6 +450,24 @@ fn temp_state_name() -> String {
         .unwrap_or_default();
     let count = COUNTER.fetch_add(1, Ordering::Relaxed);
     format!(".{STATE_FILE}.new-{}-{stamp}-{count}", std::process::id())
+}
+
+/// Validates that `rel` is a safe relative path with normal components only.
+fn validate_exe_rel_path(rel: &str) -> Result<PathBuf> {
+    if rel.is_empty() || rel.contains('\\') || Path::new(rel).is_absolute() {
+        return Err(UpdaterError::State(format!("invalid executable path {rel:?}")));
+    }
+    let mut clean = PathBuf::new();
+    for component in Path::new(rel).components() {
+        match component {
+            std::path::Component::Normal(part) => clean.push(part),
+            _ => return Err(UpdaterError::State(format!("invalid executable path {rel:?}"))),
+        }
+    }
+    if clean.as_os_str().is_empty() {
+        return Err(UpdaterError::State(format!("invalid executable path {rel:?}")));
+    }
+    Ok(clean)
 }
 
 /// The digest of the bytes of a file.
@@ -625,6 +724,23 @@ mod tests {
         assert!(!store.slot_dir(Slot::A).exists());
         // A slot that is not there is not an error.
         assert!(!store.collect_slot(Slot::A).expect("the slot is not there"));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_ancestor_symlink_above_the_root_is_allowed() {
+        let base = std::env::temp_dir().join(format!("sharex-updater-ancestor-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&base);
+        let real_parent = base.join("real_parent");
+        let real_root = real_parent.join("updater");
+        std::fs::create_dir_all(&real_root).expect("the root is made");
+        let link_parent = base.join("link_parent");
+        std::os::unix::fs::symlink(&real_parent, &link_parent).expect("the ancestor link is made");
+
+        let store = SlotStore::new(link_parent.join("updater"));
+        let state = store.load().expect("ancestor symlink above root is allowed");
+        assert_eq!(state.active, Slot::A);
+        let _ = std::fs::remove_dir_all(&base);
     }
 
     #[test]

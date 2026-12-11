@@ -415,11 +415,20 @@ const LAUNCHER_FILE_NAME: &str = if cfg!(windows) { "sharex-launcher.exe" } else
 pub fn launcher_path() -> Option<PathBuf> {
     let path = std::env::var_os(LAUNCHER_PATH_ENV).filter(|value| !value.is_empty())?;
     let path = PathBuf::from(path);
+    if !path.is_absolute() {
+        return None;
+    }
     // The link is not followed: the file has to be there itself.
     if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
         return None;
     }
-    if path.file_name().and_then(|name| name.to_str()) != Some(LAUNCHER_FILE_NAME) {
+    let name = path.file_name().and_then(|name| name.to_str())?;
+    let matches = if cfg!(windows) {
+        name.eq_ignore_ascii_case(LAUNCHER_FILE_NAME)
+    } else {
+        name == LAUNCHER_FILE_NAME
+    };
+    if !matches {
         return None;
     }
     Some(path)
@@ -1129,6 +1138,12 @@ mod tests {
             std::env::set_var(LAUNCHER_PATH_ENV, &launcher);
         }
         assert_eq!(launcher_path(), Some(launcher.clone()));
+
+        // A relative path is not accepted: the launcher path must be absolute.
+        unsafe {
+            std::env::set_var(LAUNCHER_PATH_ENV, LAUNCHER_FILE_NAME);
+        }
+        assert_eq!(launcher_path(), None);
 
         // A file with another name is another program, and not the launcher.
         let other = dir.join("sharex");

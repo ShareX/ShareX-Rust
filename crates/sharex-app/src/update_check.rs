@@ -358,8 +358,10 @@ pub enum StagedAction {
     },
 }
 
-/// What the updater staged: the action and the bytes that go with it.
+/// What the updater staged: the release tag, the action and the bytes that go with it.
 pub struct StagedUpdate {
+    /// The release tag this staged update belongs to.
+    pub tag: String,
     /// What the user is asked to do.
     pub action: StagedAction,
     /// The bytes of the new AppImage, when the AppImage is the thing that is swapped.
@@ -371,6 +373,8 @@ pub struct StagedUpdate {
 /// The staged update, kept until the window of the update offers it.
 #[derive(Default)]
 struct Staged {
+    /// The release tag the staged update belongs to.
+    tag: Option<String>,
     /// What the user is asked to do, when something was staged.
     action: Option<StagedAction>,
     /// The verified bytes of the new AppImage, when the AppImage is the thing that is swapped.
@@ -386,13 +390,54 @@ pub fn staged_action(cx: &mut App) -> Option<StagedAction> {
     cx.global::<Staged>().action.clone()
 }
 
-/// Keeps the staged update, so that the window of the update offers it.
-fn set_staged(cx: &mut App, staged: StagedUpdate) {
+/// What the updater staged for `tag`, when a matching release is ready to be applied.
+fn staged_action_for(cx: &mut App, tag: &str) -> Option<StagedAction> {
+    cx.default_global::<Staged>();
+    let global = cx.global::<Staged>();
+    if global.tag.as_deref() == Some(tag) {
+        global.action.clone()
+    } else {
+        None
+    }
+}
+
+/// Removes the staging directory of a previously staged macOS bundle.
+fn cleanup_staged_bundle(bundle: Option<PathBuf>) {
+    if let Some(bundle) = bundle
+        && let Some(staging) = bundle.parent()
+    {
+        let _ = std::fs::remove_dir_all(staging);
+    }
+}
+
+/// Unconditionally replaces or clears the staged update, cleaning up any previous macOS staging directory.
+fn replace_staged(cx: &mut App, staged: Option<StagedUpdate>) {
     cx.default_global::<Staged>();
     let global = cx.global_mut::<Staged>();
-    global.action = Some(staged.action);
-    global.appimage = staged.appimage;
-    global.bundle = staged.bundle;
+    let previous_bundle = global.bundle.take();
+    match staged {
+        Some(staged) => {
+            global.tag = Some(staged.tag);
+            global.action = Some(staged.action);
+            global.appimage = staged.appimage;
+            global.bundle = staged.bundle;
+        }
+        None => {
+            global.tag = None;
+            global.action = None;
+            global.appimage = None;
+            global.bundle = None;
+        }
+    }
+    cleanup_staged_bundle(previous_bundle);
+}
+
+/// Clears the staged action once it is being applied so a subsequent window does not offer it again.
+fn clear_staged_action(cx: &mut App) {
+    cx.default_global::<Staged>();
+    let global = cx.global_mut::<Staged>();
+    global.tag = None;
+    global.action = None;
 }
 
 /// The bytes of the new AppImage, when the AppImage is the thing that is swapped.
@@ -454,10 +499,11 @@ pub fn stage_update(staging: &Staging) -> Result<StagedUpdate, String> {
 
     let kind = artifact_kind(staging.mode).ok_or_else(|| "this install takes no artifact of a release".to_string())?;
     let artifact = manifest::select_artifact(release, std::env::consts::OS, std::env::consts::ARCH, kind).map_err(|error| error.to_string())?;
-    let bytes = download_artifact(staging, &artifact.file)?;
+    let bytes = download_artifact(staging, artifact)?;
     // The bytes are what the manifest says they are, before anything is unpacked or written.
     extract::verify_download(&bytes, artifact.size, &artifact.sha256).map_err(|error| error.to_string())?;
 
+    let tag = staging.tag.to_string();
     match staging.mode {
         InstallMode::AbSlot { root } => {
             let root = staging.slot_root.clone().or_else(slot_root).unwrap_or_else(|| root.clone());
@@ -469,6 +515,7 @@ pub fn stage_update(staging: &Staging) -> Result<StagedUpdate, String> {
             }
             swap::stage_into_inactive_slot(&store, release, artifact, &bytes).map_err(|error| error.to_string())?;
             Ok(StagedUpdate {
+                tag,
                 action: StagedAction::RestartToSlot,
                 appimage: None,
                 bundle: None,
@@ -477,6 +524,7 @@ pub fn stage_update(staging: &Staging) -> Result<StagedUpdate, String> {
         InstallMode::WindowsInstallerFallback { installer_dir } => {
             let path = swap::prepare_windows_installer(installer_dir, release, artifact, &bytes).map_err(|error| error.to_string())?;
             Ok(StagedUpdate {
+                tag,
                 action: StagedAction::LaunchInstaller {
                     path,
                     sha256: artifact.sha256,
@@ -486,6 +534,7 @@ pub fn stage_update(staging: &Staging) -> Result<StagedUpdate, String> {
             })
         }
         InstallMode::LinuxAppImage { .. } => Ok(StagedUpdate {
+            tag,
             action: StagedAction::SwapAppImageAndRestart,
             // The bytes are kept until the app starts again: the swap happens then.
             appimage: Some(bytes),
@@ -494,6 +543,7 @@ pub fn stage_update(staging: &Staging) -> Result<StagedUpdate, String> {
         InstallMode::MacOsBundle { bundle } => {
             let staged = stage_macos_bundle(artifact, &bytes, bundle)?;
             Ok(StagedUpdate {
+                tag,
                 action: StagedAction::SwapMacOsBundleAndRestart,
                 appimage: None,
                 bundle: Some(staged),
@@ -534,10 +584,17 @@ fn download_file(staging: &Staging, file: &str, max_bytes: usize) -> Result<Vec<
     Ok(response.bytes)
 }
 
-/// Downloads the artifact of the release.
-fn download_artifact(staging: &Staging, file: &str) -> Result<Vec<u8>, String> {
-    let url = release_file_url(staging.base, staging.tag, file);
-    http::download_bytes_with_timeout(staging.job, &url, MAX_ARTIFACT_BYTES, DOWNLOAD_TIMEOUT).map_err(|error| format!("{error:#}"))
+/// Downloads the artifact of the release, enforcing the manifest's declared byte limit.
+fn download_artifact(staging: &Staging, artifact: &Artifact) -> Result<Vec<u8>, String> {
+    if artifact.size > MAX_ARTIFACT_BYTES as u64 {
+        return Err(format!(
+            "{} is {} bytes, bigger than the {MAX_ARTIFACT_BYTES} byte limit",
+            artifact.file, artifact.size
+        ));
+    }
+    let url = release_file_url(staging.base, staging.tag, &artifact.file);
+    http::download_bytes_with_timeout(staging.job, &url, artifact.size as usize, DOWNLOAD_TIMEOUT)
+        .map_err(|error| format!("{error:#}"))
 }
 
 /// Unpacks the new bundle of macOS next to the old one, so that the two may be exchanged in one step.
@@ -547,12 +604,19 @@ fn stage_macos_bundle(artifact: &Artifact, bytes: &[u8], bundle: &Path) -> Resul
     let budget = Budget::for_files(&artifact.files);
     let (staging, _extracted) = extract::extract_into_staging(bytes, format, &artifact.files, root, &budget).map_err(|error| error.to_string())?;
     // The bundle is the .app folder in the folder that was unpacked.
-    std::fs::read_dir(&staging)
-        .map_err(|error| error.to_string())?
-        .filter_map(Result::ok)
-        .map(|entry| entry.path())
-        .find(|path| path.extension().is_some_and(|extension| extension == "app"))
-        .ok_or_else(|| "the payload of the release holds no bundle of macOS".to_string())
+    let found = std::fs::read_dir(&staging)
+        .map_err(|error| error.to_string())
+        .and_then(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .find(|path| path.extension().is_some_and(|extension| extension == "app"))
+                .ok_or_else(|| "the payload of the release holds no bundle of macOS".to_string())
+        });
+    if found.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    found
 }
 
 /// The root of the slots, when the launcher started this program: the launcher knows where they are.
@@ -619,9 +683,7 @@ pub fn check_in_background(cx: &mut App, done: impl FnOnce(UpdateStatus, &mut Ap
     cx.spawn(async move |cx| {
         let outcome = check_and_stage_on_thread(request).await;
         cx.update(|cx| {
-            if let Some(staged) = outcome.staged {
-                set_staged(cx, staged);
-            }
+            replace_staged(cx, outcome.staged);
             done(outcome.status, cx);
         });
     })
@@ -661,11 +723,33 @@ fn check_and_stage(request: &CheckRequest) -> Outcome {
     Outcome { status, staged }
 }
 
+/// Like [`check_and_stage`], with an explicit install mode, keyring and clock so tests do not depend on the
+/// host environment.
+#[cfg(test)]
+fn check_and_stage_with(
+    request: &CheckRequest,
+    mode: &InstallMode,
+    keyring: &[ReleaseKey],
+    now: DateTime<Utc>,
+) -> Outcome {
+    let status = check(&request.base_url, &request.job, &request.current, request.include_pre_release, request.timeout);
+    let staged = match &status {
+        UpdateStatus::Available(release) if request.self_update => {
+            stage_in_background_with(request, release, mode, keyring, now)
+        }
+        _ => None,
+    };
+    Outcome { status, staged }
+}
+
 /// Downloads the release and puts it in place, when this install may be updated by the app itself.
 fn stage_in_background(request: &CheckRequest, release: &Release) -> Option<StagedUpdate> {
     let mode = sharex_updater::mode::detect_install_mode();
-    if let InstallMode::NotifyOnly { reason } = &mode {
-        log::info!("the update of {} is not staged: {reason}", release.tag_name);
+    if matches!(mode, InstallMode::AbSlot { .. }) && sharex_core::paths::launcher_path().is_none() {
+        log::info!(
+            "the update of {} is not staged: this install has no launcher to restart into the new slot",
+            release.tag_name
+        );
         return None;
     }
     let keyring = match sharex_updater::keys::keyring() {
@@ -675,14 +759,28 @@ fn stage_in_background(request: &CheckRequest, release: &Release) -> Option<Stag
             return None;
         }
     };
+    stage_in_background_with(request, release, &mode, keyring, Utc::now())
+}
+
+fn stage_in_background_with(
+    request: &CheckRequest,
+    release: &Release,
+    mode: &InstallMode,
+    keyring: &[ReleaseKey],
+    now: DateTime<Utc>,
+) -> Option<StagedUpdate> {
+    if let InstallMode::NotifyOnly { reason } = mode {
+        log::info!("the update of {} is not staged: {reason}", release.tag_name);
+        return None;
+    }
     let staging = Staging {
         base: &request.release_base,
         job: &request.job,
         tag: &release.tag_name,
         current: &request.current,
-        mode: &mode,
+        mode,
         keyring,
-        now: Utc::now(),
+        now,
         slot_root: slot_root(),
     };
     match stage_update(&staging) {
@@ -731,9 +829,9 @@ pub fn auto_check(cx: &mut App) {
         let now_channel = AppState::get(cx).config.update_channel;
         if now != allowed {
             allowed = now;
+            channel = now_channel;
             configure_auto_check(cx);
-        }
-        if now_channel != channel {
+        } else if now_channel != channel {
             channel = now_channel;
             // The channel changed: the check runs now, so that the releases of the new channel are looked at at
             // once and not an hour later.
@@ -881,8 +979,8 @@ fn open_window(release: Release, opener: Opener, cx: &mut App) {
         }
         // Kept as the window opens, so that a second request finds it.
         cx.global_mut::<OpenUpdateWindow>().0 = window.window_handle().downcast::<UpdateWindow>();
-        // The update that is ready, when the background thread staged one.
-        let staged = staged_action(cx);
+        // The update that is ready, when the background thread staged one for this exact release.
+        let staged = staged_action_for(cx, &release.tag_name);
         cx.new(|cx| {
             if matches!(opener, Opener::Timer { .. }) {
                 // `if (StartAsync(...) == DialogResult.No) AutoUpdateEnabled = false`: closed any way but Open release page.
@@ -1075,6 +1173,7 @@ impl Render for UpdateWindow {
 /// The AppImage and the bundle of macOS are put in place first, so that the program that starts again is the new
 /// one. The installer of Windows does it itself: it closes ShareX and starts it again when it is done.
 fn apply_staged_update(action: Option<StagedAction>, cx: &mut App) {
+    clear_staged_action(cx);
     match action {
         Some(StagedAction::RestartToSlot) => restart_to_update(cx),
         Some(StagedAction::SwapAppImageAndRestart) => {
@@ -1189,6 +1288,7 @@ fn current_bundle() -> Option<PathBuf> {
 
 /// Runs the installer of the release and leaves: the installer closes ShareX and starts it again when it is done.
 fn install_update(path: &Path, sha256: &Digest, cx: &mut App) {
+    clear_staged_action(cx);
     match swap::launch_windows_installer(path, sha256) {
         Ok(()) => crate::exit(cx),
         Err(error) => log::error!("the installer of the release was not started: {error}"),
@@ -1671,7 +1771,11 @@ mod tests {
         let (manifest, _) = signed_manifest();
         // The signature of the manifest is not there.
         let (base, server) = serve_parts(vec![Some(releases_json()), Some(manifest), None]);
-        let outcome = check_and_stage(&request(base.clone(), base, true));
+        let mode = InstallMode::AbSlot {
+            root: temp_root("missing-sig"),
+        };
+        let keyring = test_keyring();
+        let outcome = check_and_stage_with(&request(base.clone(), base, true), &mode, &keyring, test_now());
         match outcome.status {
             UpdateStatus::Available(release) => assert_eq!(release.tag_name, TEST_TAG),
             other => panic!("{other:?}"),
@@ -1688,7 +1792,11 @@ mod tests {
         let mut tampered = signature;
         tampered[0] ^= 0xff;
         let (base, server) = serve_bytes(vec![releases_json(), manifest, tampered]);
-        let outcome = check_and_stage(&request(base.clone(), base, true));
+        let mode = InstallMode::AbSlot {
+            root: temp_root("tampered-sig"),
+        };
+        let keyring = test_keyring();
+        let outcome = check_and_stage_with(&request(base.clone(), base, true), &mode, &keyring, test_now());
         match outcome.status {
             UpdateStatus::Available(release) => assert_eq!(release.tag_name, TEST_TAG),
             other => panic!("{other:?}"),
@@ -1704,7 +1812,11 @@ mod tests {
         // The signature is over other bytes: the manifest was changed after it was signed.
         let other = test_signing_key().sign(b"something else").to_bytes().to_vec();
         let (base, server) = serve_bytes(vec![releases_json(), manifest, other]);
-        let outcome = check_and_stage(&request(base.clone(), base, true));
+        let mode = InstallMode::AbSlot {
+            root: temp_root("unsigned-manifest"),
+        };
+        let keyring = test_keyring();
+        let outcome = check_and_stage_with(&request(base.clone(), base, true), &mode, &keyring, test_now());
         assert!(matches!(outcome.status, UpdateStatus::Available(_)));
         assert!(outcome.staged.is_none(), "nothing may be staged");
         server.join().unwrap();

@@ -226,6 +226,35 @@ fn a_program_that_was_changed_is_not_run() {
 }
 
 #[test]
+fn a_clean_exit_does_not_overwrite_a_newer_update_staged_while_running() {
+    let root = root("staged-during-run");
+    let store = SlotStore::new(root.clone());
+    // Slot A writes a freshly staged pending Slot B into slots.json while running, then exits 0.
+    let future_digest = Digest::of(b"future");
+    let state_json = format!(
+        r#"{{"active":"A","active_version":"0.2.0","last_seq":10,"pending":{{"slot":"B","version":"0.4.0","seq":20,"attempts":0,"max_attempts":2,"exe_sha256":"{future_digest}"}},"failed_versions":[]}}"#
+    );
+    let state_path = root.join(sharex_updater::slots::STATE_FILE);
+    let body = format!(
+        "cat <<'EOF' > '{}'\n{state_json}\nEOF\nexit 0",
+        state_path.display()
+    );
+    slot_with_program(&store, Slot::A, &program(&body));
+
+    let output = root.join("out.txt");
+    let result = run_launcher(&root, &[], &output);
+    assert!(result.status.success(), "{}", String::from_utf8_lossy(&result.stderr));
+
+    // The newly staged pending Slot B must still be pending and not overwritten or prematurely promoted.
+    let state = store.load().expect("the state is read");
+    assert_eq!(state.active, Slot::A);
+    let pending = state.pending.expect("newly staged update is preserved");
+    assert_eq!(pending.slot, Slot::B);
+    assert_eq!(pending.version, "0.4.0");
+    assert_eq!(pending.attempts, 0);
+}
+
+#[test]
 #[cfg(target_os = "linux")]
 fn an_install_under_the_local_folder_keeps_the_slots_in_the_data_folder() {
     let home = PathBuf::from(std::env::var_os("HOME").expect("the home folder of the user"));
