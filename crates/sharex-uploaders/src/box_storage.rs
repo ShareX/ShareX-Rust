@@ -67,10 +67,8 @@ pub fn exchange_code_at(
 
 /// Refreshes an expired Box access token via multipart form data (`Box.RefreshAccessTokenAsync`).
 pub fn refresh_token(job: &Job, errors: &mut Vec<String>, info: &mut OAuth2Info) -> bool {
-    refresh_token_at(job, errors, info, TOKEN_ENDPOINT_OR_DEFAULT)
+    refresh_token_at(job, errors, info, TOKEN_URL)
 }
-
-const TOKEN_ENDPOINT_OR_DEFAULT: &str = TOKEN_URL;
 
 /// Refreshes an expired Box access token against a configurable token endpoint, for tests.
 pub fn refresh_token_at(
