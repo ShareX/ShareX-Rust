@@ -283,6 +283,11 @@ impl RecordingOptions {
     }
 }
 
+/// `v` rounded down to an even number, at least 2: 4:2:0 video encoders need even frame sizes.
+pub(crate) const fn even_size(v: u32) -> u32 {
+    if v < 2 { 2 } else { v & !1 }
+}
+
 /// The folder `path` goes in, when it names one (a bare file name has none).
 pub(crate) fn parent_dir(path: &Path) -> Option<&Path> {
     path.parent().filter(|parent| !parent.as_os_str().is_empty())

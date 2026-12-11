@@ -588,14 +588,7 @@ impl Default for FfmpegCommandOptions {
 
 /// Rounds width and height down to even numbers (at least 2) when codecs require 4:2:0 even dimensions.
 pub fn even_rect(rect: PixelRect) -> PixelRect {
-    let even = |v: u32| {
-        if v <= 2 {
-            2
-        } else {
-            v & !1
-        }
-    };
-    PixelRect::new(rect.x, rect.y, even(rect.width), even(rect.height))
+    PixelRect::new(rect.x, rect.y, crate::even_size(rect.width), crate::even_size(rect.height))
 }
 
 /// Returns the FFmpeg `-c:v` encoder name for `codec`.

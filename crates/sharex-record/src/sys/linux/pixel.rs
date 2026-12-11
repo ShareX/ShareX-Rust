@@ -39,9 +39,7 @@ impl FrameFormat {
 
 /// Ensures even dimensions (`>= 2`) required by YUV420 H.264 encoders.
 pub const fn even_dimensions(width: u32, height: u32) -> (u32, u32) {
-    let w = if width < 2 { 2 } else { width & !1 };
-    let h = if height < 2 { 2 } else { height & !1 };
-    (w, h)
+    (crate::even_size(width), crate::even_size(height))
 }
 
 /// Converts and crops a source buffer into tightly-packed opaque BGRA8888 (`dst_w * dst_h * 4`).
@@ -72,12 +70,7 @@ pub fn convert_and_crop_to_bgra(
         && (crop_x as u64) + (dst_w as u64) <= (src_w as u64)
         && (crop_y as u64) + (dst_h as u64) <= (src_h as u64);
     if !fully_covered {
-        for px in dst.as_chunks_mut::<4>().0 {
-            px[0] = 0;
-            px[1] = 0;
-            px[2] = 0;
-            px[3] = 255;
-        }
+        fill_opaque_black(dst);
     }
 
     if src_w == 0 || src_h == 0 || dst_w == 0 || dst_h == 0 {
