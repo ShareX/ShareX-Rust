@@ -229,6 +229,14 @@ pub fn clear_pixel(c: crate::color::Color) -> [u8; 4] {
     [ch(c.r), ch(c.g), ch(c.b), c.a]
 }
 
+/// `canvas.Clear(color)`: every pixel set to [`clear_pixel`] of the colour.
+pub(crate) fn clear(pixmap: &mut Pixmap, c: crate::color::Color) {
+    let p = clear_pixel(c);
+    for px in pixmap.data_mut().chunks_exact_mut(4) {
+        px.copy_from_slice(&p);
+    }
+}
+
 #[derive(Clone, Copy)]
 struct Src<'a> {
     w: i32,

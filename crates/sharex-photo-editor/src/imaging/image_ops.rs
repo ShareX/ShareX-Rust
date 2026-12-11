@@ -153,10 +153,7 @@ pub fn rotate(source: &Pixmap, degrees: f32, background: Option<Color>) -> (Pixm
         .post_concat(&Matrix::translation(width as f32 / 2.0, height as f32 / 2.0));
     let offset = Point::new((width as f32 - sw) / 2.0, (height as f32 - sh) / 2.0);
     let mut result = create_bitmap(width, height);
-    let clear = resample::clear_pixel(background.unwrap_or(Color::TRANSPARENT));
-    for px in result.data_mut().chunks_exact_mut(4) {
-        px.copy_from_slice(&clear);
-    }
+    resample::clear(&mut result, background.unwrap_or(Color::TRANSPARENT));
     resample::draw_image(&mut result, source, &matrix, ResampleMethod::Bicubic.sampling(), true);
     (result, offset)
 }

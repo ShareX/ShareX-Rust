@@ -306,10 +306,7 @@ fn write_file(path: &Path, bytes: &[u8]) -> Result<(), SaveError> {
 /// The image over a solid background (`FlattenOnto`): `Clear(background)`, then the pixels drawn over it.
 pub fn flatten_onto(pixmap: &Pixmap, background: Color) -> Pixmap {
     let mut result = Pixmap::new(pixmap.width().max(1), pixmap.height().max(1)).expect("a pixmap of the same size");
-    let fill = resample::clear_pixel(background);
-    for px in result.data_mut().chunks_exact_mut(4) {
-        px.copy_from_slice(&fill);
-    }
+    resample::clear(&mut result, background);
     skia::draw(&mut result, pixmap, 0, 0, skia::SkBlend::SrcOver, 255);
     result
 }
