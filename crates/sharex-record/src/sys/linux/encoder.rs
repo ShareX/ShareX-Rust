@@ -467,9 +467,7 @@ impl Mp4EncoderSession {
 
                         while !stop.load(Ordering::Acquire) {
                             let elapsed_ns = clock.elapsed_ns();
-                            let target_frames = ((elapsed_ns as i128)
-                                * (AudioMixer::SAMPLE_RATE as i128)
-                                / 1_000_000_000) as i64;
+                            let target_frames = AudioMixer::ns_to_frames(elapsed_ns);
                             // Keep a small 25 ms read lag so AudioMixer's 16-tap filter lookahead is populated.
                             let safe_frames = target_frames - 1_200;
                             if safe_frames - read_cursor >= CHUNK_FRAMES as i64 {
@@ -486,9 +484,7 @@ impl Mp4EncoderSession {
                             }
                         }
                         // Drain remaining buffered audio up to final elapsed timestamp.
-                        let final_frames = ((clock.elapsed_ns() as i128)
-                            * (AudioMixer::SAMPLE_RATE as i128)
-                            / 1_000_000_000) as i64;
+                        let final_frames = AudioMixer::ns_to_frames(clock.elapsed_ns());
                         while read_cursor < final_frames {
                             let rem = ((final_frames - read_cursor) as usize).min(CHUNK_FRAMES);
                             let slice_len = rem * AudioMixer::CHANNELS;

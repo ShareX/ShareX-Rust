@@ -1177,15 +1177,5 @@ fn drain_audio_until(
     let Some(writer) = writer.as_deref_mut() else {
         return Ok(());
     };
-    let end_frame = ((until_ns.max(0) as i128) * (AudioMixer::SAMPLE_RATE as i128)
-        / (NS_PER_SECOND as i128)) as i64;
-    let block_frames = (block.len() / AudioMixer::CHANNELS) as i64;
-    while *first_frame + block_frames <= end_frame || (partial && *first_frame < end_frame) {
-        let count = block_frames.min(end_frame - *first_frame) as usize;
-        let slice = &mut block[..count * AudioMixer::CHANNELS];
-        mixer.read(*first_frame, slice);
-        writer.write_audio_pcm_i16(slice, *first_frame)?;
-        *first_frame += count as i64;
-    }
-    Ok(())
+    mixer.drain_until(block, first_frame, until_ns, partial, |pcm, at| writer.write_audio_pcm_i16(pcm, at))
 }

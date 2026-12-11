@@ -814,15 +814,5 @@ fn write_audio_until(
     let Some(writer) = writer else {
         return Ok(());
     };
-    let end_frame = ((until_ns.max(0) as i128) * (AudioMixer::SAMPLE_RATE as i128)
-        / (NS_PER_SECOND as i128)) as i64;
-    let block_frames = (block.len() / 2) as i64;
-    while *first_frame + block_frames <= end_frame || (partial && *first_frame < end_frame) {
-        let count = block_frames.min(end_frame - *first_frame) as usize;
-        let out = &mut block[..count * 2];
-        mixer.read(*first_frame, out);
-        writer.write_audio(out, *first_frame)?;
-        *first_frame += count as i64;
-    }
-    Ok(())
+    mixer.drain_until(block, first_frame, until_ns, partial, |pcm, at| writer.write_audio(pcm, at))
 }
