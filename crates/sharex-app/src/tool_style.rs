@@ -39,3 +39,17 @@ pub(crate) fn card(p: &Palette) -> gpui::Div {
 pub(crate) fn card_title(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
     div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(text.into())
 }
+
+/// A dialog header's icon: `key` at 20px in the accent icon color, centred in a 40px tile of the panel background with
+/// radius 6.
+pub(crate) fn header_icon_tile(key: &'static str, p: &Palette) -> gpui::Div {
+    div()
+        .size(px(40.0))
+        .flex_none()
+        .rounded(px(6.0))
+        .bg(hsla(p.background_panel))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child(sharex_ui::icon(key, 20.0, p.accent_icon))
+}
