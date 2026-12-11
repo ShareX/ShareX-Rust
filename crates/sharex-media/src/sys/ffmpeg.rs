@@ -1,5 +1,5 @@
 //! Linux and macOS: the FFmpeg executable ShareX already needs (screen recording, the trimmer's export) decodes, and the
-//! system's sound output plays the sound ([`super::audio`]: PulseAudio's simple API on Linux, an Audio Queue on macOS).
+//! system's sound output plays the sound ([`super::audio`]: PulseAudio's client library on Linux, an Audio Queue on macOS).
 //! C# ShareX has no player off Windows (`WindowsMediaPlayer.LoadAsync` throws `PlatformNotSupportedException`); this
 //! goes further so the Video player and the Video trimmer work there.
 //!
@@ -36,6 +36,36 @@ const AUDIO_BUFFER: f64 = 0.1;
 const AUDIO_CHUNK: usize = 1024;
 /// Frame rate assumed when FFmpeg reports none.
 const DEFAULT_FPS: f64 = 30.0;
+/// The most output latency playback believes, in seconds. AirPlay reports about 2 s and Bluetooth less; a wrong report
+/// past this can't hold the pictures back or the end of the clip longer.
+const MAX_OUTPUT_LATENCY: f64 = 5.0;
+/// How long the sound may take to start once the first picture is ready, on top of the output's latency, before the
+/// pictures start without it: FFmpeg decoding the sound and the output starting up.
+const SOUND_START_GRACE: f64 = 1.5;
+
+/// The output's reported latency, in seconds, as far as playback believes it: not negative and at most
+/// [`MAX_OUTPUT_LATENCY`].
+fn believed_latency(latency: f64) -> f64 {
+    if latency.is_finite() { latency.clamp(0.0, MAX_OUTPUT_LATENCY) } else { 0.0 }
+}
+
+/// Whether the pictures should start without the sound: nothing has been heard `waited` after the first picture, on an
+/// output that reports `latency` seconds. A sample takes the output's latency to be heard, so the wait grows with it.
+fn sound_overdue(waited: Duration, latency: f64) -> bool {
+    waited.as_secs_f64() > SOUND_START_GRACE + believed_latency(latency)
+}
+
+/// Seconds of sound heard: what was `written` less what the output still holds before it is heard (its latency, or
+/// while draining, the time left). Not positive until the first sample is heard.
+fn heard(written: f64, held: f64) -> f64 {
+    written - held
+}
+
+/// How long to keep the output open after the last sample was written, so the sound it still holds is heard: its
+/// latency.
+fn drain_time(latency: f64) -> Duration {
+    Duration::from_secs_f64(believed_latency(latency))
+}
 
 enum Op {
     Play,
@@ -458,20 +488,33 @@ impl Source {
 
 /// The time playback is at: frozen until the sound (or the first picture) starts, then running.
 #[derive(Default)]
-struct Clock(Mutex<Option<(f64, Instant)>>);
+struct Clock {
+    at: Mutex<Option<(f64, Instant)>>,
+    /// The sound output's latency in seconds (`f64` bits), as it reported it last: how long the pictures wait for the
+    /// sound to be heard.
+    latency: AtomicU64,
+}
 
 impl Clock {
     fn now(&self) -> Option<f64> {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).map(|(at, since)| at + since.elapsed().as_secs_f64())
+        self.at.lock().unwrap_or_else(|e| e.into_inner()).map(|(at, since)| at + since.elapsed().as_secs_f64())
     }
 
     fn run_from(&self, at: f64) {
-        *self.0.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, Instant::now()));
+        *self.at.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, Instant::now()));
+    }
+
+    fn latency(&self) -> f64 {
+        f64::from_bits(self.latency.load(Ordering::Relaxed))
+    }
+
+    fn set_latency(&self, latency: f64) {
+        self.latency.store(latency.to_bits(), Ordering::Relaxed);
     }
 
     /// Follows the sound: moves only when it drifted more than a few milliseconds, so pictures don't jitter.
     fn follow(&self, at: f64) {
-        let mut c = self.0.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = self.at.lock().unwrap_or_else(|e| e.into_inner());
         let drift = c.map_or(f64::INFINITY, |(a, s)| (a + s.elapsed().as_secs_f64() - at).abs());
         if drift > 0.015 {
             *c = Some((at, Instant::now()));
@@ -527,7 +570,10 @@ impl Session {
         // Sound first, so the output is ready by the first picture. Without sound the first picture starts the clock.
         let sound = source.probe.has_audio.then(|| Output::open(RATE, CHANNELS, AUDIO_BUFFER, "Video")).flatten();
         let has_sound = sound.is_some();
-        let sound_done = sound.map(|out| {
+        let sound_done = sound.map(|mut out| {
+            // What the output reports before anything is written (on macOS the device's own latency, #1604); the
+            // sound thread keeps it current.
+            clock.set_latency(believed_latency(out.latency()));
             let done = Arc::new(AtomicBool::new(false));
             let (source, stop, clock, gain, slot, flag, pictured) = (source.clone(), stop.clone(), clock.clone(), gain.clone(), audio_slot.clone(), done.clone(), pictured.clone());
             std::thread::spawn(move || {
@@ -559,7 +605,7 @@ impl Session {
                         match clock.now() {
                             Some(now) if now + 0.002 >= due => break,
                             Some(now) => std::thread::sleep(Duration::from_secs_f64((due - now).min(0.01))),
-                            None if !has_sound || first.elapsed() > Duration::from_millis(1500) => clock.run_from(at),
+                            None if !has_sound || sound_overdue(first.elapsed(), clock.latency()) => clock.run_from(at),
                             None => std::thread::sleep(Duration::from_millis(2)),
                         }
                     }
@@ -600,8 +646,8 @@ impl Session {
                 let since = *self.waiting.get_or_insert_with(Instant::now);
                 let stalled = match now {
                     Some(now) => now >= duration + 0.5,
-                    // The sound never started: give it a few seconds.
-                    None => since.elapsed() > Duration::from_secs(5),
+                    // The sound never started: give it a few seconds, and its output's latency.
+                    None => since.elapsed() > Duration::from_secs(5) && sound_overdue(since.elapsed(), self.clock.latency()),
                 };
                 let sound = self.sound_done.as_ref().is_none_or(|d| d.load(Ordering::Relaxed)) || stalled;
                 (pictures && sound).then_some(Ok(()))
@@ -643,6 +689,7 @@ fn play_sound(source: &Source, at: f64, mut out: Output, stop: &AtomicBool, pict
     let mut bytes = vec![0u8; AUDIO_CHUNK * channels * 4];
     let mut samples = vec![0f32; AUDIO_CHUNK * channels];
     let mut written = 0usize;
+    let mut broken = false;
     // FFmpeg starts decoding meanwhile; nothing is heard before the first picture is ready.
     while !pictured.load(Ordering::Relaxed) && !stop.load(Ordering::Relaxed) {
         std::thread::sleep(Duration::from_millis(2));
@@ -666,24 +713,43 @@ fn play_sound(source: &Source, at: f64, mut out: Output, stop: &AtomicBool, pict
         for (s, b) in samples.iter_mut().zip(bytes[..frames * channels * 4].as_chunks::<4>().0) {
             *s = f32::from_le_bytes(*b) * level;
         }
-        if stop.load(Ordering::Relaxed) || !out.write(&samples[..frames * channels]) {
+        if stop.load(Ordering::Relaxed) {
+            break;
+        }
+        if !out.write(&samples[..frames * channels]) {
+            broken = true;
             break;
         }
         written += frames;
-        let heard = written as f64 / RATE as f64 - out.latency();
-        if heard > 0.0 {
-            clock.follow(at + heard);
+        let latency = believed_latency(out.latency());
+        clock.set_latency(latency);
+        let played = heard(written as f64 / RATE as f64, latency);
+        if played > 0.0 {
+            clock.follow(at + played);
         }
     }
     reap(slot);
-    if !stop.load(Ordering::Relaxed) {
-        // Let the last of the sound play out before the stream goes, checking for a pause meanwhile.
-        let until = Instant::now() + Duration::from_secs_f64(out.latency().min(1.0));
-        while Instant::now() < until && !stop.load(Ordering::Relaxed) {
-            std::thread::sleep(Duration::from_millis(10));
+    if !stop.load(Ordering::Relaxed) && !broken && written > 0 {
+        // Let the last of the sound play out before the stream goes, checking for a pause meanwhile. The clock goes on
+        // following what is heard: when less sound was left than the output's latency (a short clip, a seek near the
+        // end), none of it was heard before the last write.
+        let latency = believed_latency(out.latency());
+        clock.set_latency(latency);
+        let until = Instant::now() + drain_time(latency);
+        while !stop.load(Ordering::Relaxed) {
+            let left = until.saturating_duration_since(Instant::now());
+            let played = heard(written as f64 / RATE as f64, left.as_secs_f64());
+            if played > 0.0 {
+                clock.follow(at + played);
+            }
+            if left.is_zero() {
+                break;
+            }
+            std::thread::sleep(left.min(Duration::from_millis(10)));
         }
     }
-    if written == 0 && clock.now().is_none() {
+    // Nothing was heard (no sound, or the output broke first): the pictures needn't wait for it any longer.
+    if !stop.load(Ordering::Relaxed) && clock.now().is_none() {
         clock.run_from(at);
     }
 }
@@ -866,4 +932,69 @@ pub fn thumbnails(path: &Path, ffmpeg: &Path, duration: f64, count: usize, max: 
     });
     anyhow::ensure!(!cancel.load(Ordering::Relaxed), "cancelled");
     Ok(results.into_iter().map_while(|r| r.into_inner().unwrap_or_else(|e| e.into_inner())).collect())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pictures_wait_for_the_sound_through_the_outputs_latency() {
+        let ms = Duration::from_millis;
+        // A usual output: the sound has 1.5 s and a little.
+        assert!(!sound_overdue(ms(1500), 0.05));
+        assert!(sound_overdue(ms(1600), 0.05));
+        // AirPlay's 2 s: a sample written at once is heard after 2 s, so 1.5 s is no reason to start without it.
+        assert!(!sound_overdue(ms(1500), 2.0));
+        assert!(!sound_overdue(ms(3400), 2.0));
+        assert!(sound_overdue(ms(3600), 2.0));
+        // Nothing reported yet.
+        assert!(!sound_overdue(ms(1400), 0.0));
+        assert!(sound_overdue(ms(1600), 0.0));
+    }
+
+    #[test]
+    fn a_wrong_latency_cant_hold_the_pictures() {
+        let ms = Duration::from_millis;
+        assert!(!sound_overdue(ms(6400), 60.0));
+        assert!(sound_overdue(ms(6600), 60.0));
+        // Nonsense counts as no latency.
+        for nonsense in [f64::INFINITY, f64::NEG_INFINITY, f64::NAN, -3.0] {
+            assert!(!sound_overdue(ms(1400), nonsense), "{nonsense}");
+            assert!(sound_overdue(ms(1600), nonsense), "{nonsense}");
+        }
+    }
+
+    #[test]
+    fn the_end_plays_out_through_the_outputs_latency() {
+        assert_eq!(drain_time(0.12), Duration::from_secs_f64(0.12));
+        // Past the second the drain used to stop at.
+        assert_eq!(drain_time(2.0), Duration::from_secs(2));
+        // At most a few seconds, whatever the output says.
+        assert_eq!(drain_time(60.0), Duration::from_secs_f64(MAX_OUTPUT_LATENCY));
+        assert_eq!(drain_time(f64::INFINITY), Duration::ZERO);
+        assert_eq!(drain_time(f64::NEG_INFINITY), Duration::ZERO);
+        assert_eq!(drain_time(f64::NAN), Duration::ZERO);
+        assert_eq!(drain_time(-1.0), Duration::ZERO);
+    }
+
+    #[test]
+    fn the_sound_is_heard_through_the_drain() {
+        // 1.5 s written to a 2 s output: nothing heard by the last write...
+        assert!(heard(1.5, 2.0) <= 0.0);
+        // ...so draining carries on from there: with 2 s left it is where the last write left it, and the sound
+        // starts being heard half a second later and is all heard when the drain ends.
+        assert_eq!(heard(1.5, drain_time(2.0).as_secs_f64()), heard(1.5, 2.0));
+        assert!(heard(1.5, 1.6) < 0.0);
+        assert!(heard(1.5, 1.4) > 0.0);
+        assert_eq!(heard(1.5, 0.0), 1.5);
+    }
+
+    #[test]
+    fn the_clock_keeps_the_latency_reported_last() {
+        let clock = Clock::default();
+        assert_eq!(clock.latency(), 0.0);
+        clock.set_latency(2.04);
+        assert_eq!(clock.latency(), 2.04);
+    }
 }

@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "Abandon"
+  MessageBox_Cancel: "Anulați"
+  MessageBox_Continue: "Continuare"
+  MessageBox_Ignore: "Ignorare"
+  MessageBox_No: "Nu"
+  MessageBox_OK: "OK"
+  MessageBox_Retry: "Reîncercare"
+  MessageBox_Try_again: "Încercați din nou"
+  MessageBox_Yes: "Da"
+  SettingsNavigation_Search_settings: "Caută în setări"

@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "توقف"
+  MessageBox_Cancel: "انصراف"
+  MessageBox_Continue: "ادامه"
+  MessageBox_Ignore: "نادیده گرفتن"
+  MessageBox_No: "خیر"
+  MessageBox_OK: "تایید"
+  MessageBox_Retry: "تلاش مجدد"
+  MessageBox_Try_again: "دوباره امتحان کنید"
+  MessageBox_Yes: "بله"
+  SettingsNavigation_Search_settings: "جستجو در تنظیمات"

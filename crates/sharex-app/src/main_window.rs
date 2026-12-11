@@ -355,6 +355,13 @@ pub fn open(cx: &mut App) -> anyhow::Result<()> {
         // The system's light or dark preference, on every system; it changes while the window is hidden too.
         let view = cx.new(|cx| {
             cx.observe_window_appearance(window, |_, _, cx| crate::theme::system_colors_changed(cx)).detach();
+            // Back from the tray or a capture (or the taskbar): the icon pack prompt goes back on it (#1618).
+            cx.observe_window_activation(window, |_, window, _| {
+                if window.is_window_active() {
+                    sharex_ui::native::restore_modeless_dialogs(window);
+                }
+            })
+            .detach();
             // `ThumbnailPanel` is `Focusable`: a tab stop, and Tab into it puts the keyboard on a task.
             let focus = cx.focus_handle().tab_stop(true);
             cx.on_focus(&focus, window, |this: &mut MainWindow, window, cx| this.task_panel_got_focus(window, cx)).detach();
@@ -526,7 +533,8 @@ pub fn native_handle(cx: &mut App) -> Option<isize> {
 /// Shows a short message in the main window.
 pub fn show_message(text: &str, cx: &mut App) {
     let Some(handle) = cx.try_global::<MainWindowGlobal>().and_then(|g| g.handle) else {
-        log::info!("{text}");
+        // An upload error's whole report can land here: log its first line with URLs cut to their host.
+        log::info!("{}", sharex_uploaders::http::log_line(text));
         return;
     };
     let text = SharedString::from(text.to_string());
@@ -771,7 +779,7 @@ impl MainWindow {
                         v.topmost = !v.topmost;
                         // `Topmost`: on X11 too (`_NET_WM_STATE_ABOVE`), as Avalonia sets it there. Wayland has no
                         // request for it.
-                        sharex_ui::native::set_placed_topmost(window, v.topmost);
+                        crate::platform::set_topmost(window, v.topmost);
                         cx.notify();
                     })),
             )
@@ -1010,9 +1018,14 @@ fn switch_task_view_mode(cx: &mut App) {
 /// `ClearTasks`: stops the running uploads and removes every task (`TaskManager.Remove`).
 fn clear_tasks(cx: &mut App) {
     crate::upload::stop_all(cx);
+    let busy = AppState::get(cx).tasks.iter().any(|t| crate::tasks::is_busy(t.status));
     AppState::get_mut(cx).tasks.clear();
     crate::recent_tasks::clear(cx);
     cx.defer(refresh);
+    // As in `remove_tasks`: a task waiting in a dialog frees its slot here.
+    if busy {
+        cx.defer(crate::tasks::task_completed);
+    }
 }
 
 impl MainWindow {

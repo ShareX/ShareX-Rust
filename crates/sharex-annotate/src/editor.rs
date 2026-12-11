@@ -480,6 +480,12 @@ impl Editor {
         Changes::CONTENT
     }
 
+    /// Ends the group of [`Editor::modify_selected_coalesced`], so the next change of the same group is its own undo
+    /// step: called when a slider drag ends.
+    pub fn end_coalesce(&mut self) {
+        self.coalesce = None;
+    }
+
     fn restore(&mut self, s: Snapshot) -> Changes {
         self.history.edits += 1;
         let image_changed = !Arc::ptr_eq(&s.image, &self.document.image);
@@ -539,6 +545,7 @@ impl Editor {
             return Changes::NONE;
         }
         self.selected = id;
+        self.coalesce = None;
         Changes::SELECTION
     }
 
@@ -607,14 +614,6 @@ impl Editor {
         }
         self.push_undo(before);
         Changes::CONTENT
-    }
-
-    /// Replaces the image, keeping annotations (used after effects and resizes), as one undo step.
-    pub fn replace_image(&mut self, image: RgbaImage) -> Changes {
-        let before = self.snapshot();
-        self.document.image = Arc::new(image);
-        self.push_undo(before);
-        Changes::ALL
     }
 
     /// Bakes `flattened` (the rendered image with annotations) in and removes the annotations.
@@ -796,10 +795,10 @@ impl Editor {
                 self.pending_crop = Some(crate::crop::resize_bounds(handle, start, p, original, image_rect.width(), image_rect.height()));
                 Changes::CONTENT
             }
-            Interaction::Region { tool, origin, vertical, .. } => {
+            Interaction::Region { tool, origin, .. } => {
                 let p = clamp_to(p, image_rect);
                 let (rect, vertical) = match tool {
-                    EditorTool::CutOut => cut_out_rect(origin, p, vertical, image_rect),
+                    EditorTool::CutOut => cut_out_rect(origin, p, image_rect),
                     EditorTool::Crop => (shift_square(origin, p, mods.shift), None),
                     _ => (Rect::from_points(origin, p), None),
                 };
@@ -1789,6 +1788,26 @@ mod tests {
         assert_eq!(e.document.annotations[0].stroke_color, original);
         e.undo();
         assert!(e.document.annotations.is_empty());
+    }
+
+    /// Two slider drags are two undo steps, also when nothing else changed in between.
+    #[test]
+    fn an_ended_group_starts_a_new_undo_step() {
+        let mut e = editor();
+        e.press(Point::new(10.0, 10.0), Modifiers::default());
+        e.drag(Point::new(60.0, 50.0), Modifiers::default());
+        e.release(Point::new(60.0, 50.0), Modifiers::default());
+        e.modify_selected_coalesced(7, |a| a.stroke_color = Rgba8::rgb(1));
+        e.end_coalesce();
+        e.modify_selected_coalesced(7, |a| a.stroke_color = Rgba8::rgb(2));
+        let id = e.selected.unwrap();
+        e.select(None);
+        e.select(Some(id));
+        e.modify_selected_coalesced(7, |a| a.stroke_color = Rgba8::rgb(3));
+        e.undo();
+        assert_eq!(e.document.annotations[0].stroke_color, Rgba8::rgb(2));
+        e.undo();
+        assert_eq!(e.document.annotations[0].stroke_color, Rgba8::rgb(1));
     }
 
     #[test]

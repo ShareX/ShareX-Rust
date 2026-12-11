@@ -692,11 +692,126 @@ impl Drop for ExcludedWindowGuard {
     }
 }
 
+/// A privacy-protected capture device a native recording asks macOS for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum CaptureMedia {
+    Camera,
+    Microphone,
+}
+
+impl CaptureMedia {
+    /// The Info.plist key macOS needs before it asks the user (it quits an app that asks without one, #1792).
+    pub const fn usage_description_key(self) -> &'static str {
+        match self {
+            Self::Camera => "NSCameraUsageDescription",
+            Self::Microphone => "NSMicrophoneUsageDescription",
+        }
+    }
+
+    /// The name of the device and of its page in System Settings > Privacy & Security.
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Camera => "Camera",
+            Self::Microphone => "Microphone",
+        }
+    }
+
+    /// The message for a refused or unanswered permission.
+    pub fn denied_message(self) -> String {
+        let label = self.label();
+        format!(
+            "{label} access for ShareX is off. Turn it on in System Settings > Privacy & Security > {label}, \
+             or turn {label} off in the screen recording settings."
+        )
+    }
+}
+
+/// `AVAuthorizationStatus` values from `<AVFoundation/AVCaptureDevice.h>`.
+pub const AV_AUTHORIZATION_NOT_DETERMINED: isize = 0;
+pub const AV_AUTHORIZATION_RESTRICTED: isize = 1;
+pub const AV_AUTHORIZATION_DENIED: isize = 2;
+pub const AV_AUTHORIZATION_AUTHORIZED: isize = 3;
+
+/// What to do about a capture permission before a recording opens the device.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum CaptureAccess {
+    /// Granted: open the device.
+    Granted,
+    /// Not asked yet: ask with `requestAccessForMediaType:` and wait for the answer.
+    Ask,
+    /// Don't open the device: fail with this message instead of hanging (#1791) or being quit by macOS (#1792).
+    Refuse(String),
+}
+
+/// Decides [`CaptureAccess`] from `AVCaptureDevice.authorizationStatusForMediaType:` (`status`), whether ShareX
+/// runs from an app bundle, and whether that bundle's Info.plist has the device's usage description.
+///
+/// A bare executable has no Info.plist of its own; macOS asks on behalf of the app that started it (a terminal),
+/// so the usage description only matters inside a bundle.
+pub fn capture_access(
+    media: CaptureMedia,
+    status: isize,
+    in_bundle: bool,
+    has_usage_description: bool,
+) -> CaptureAccess {
+    match status {
+        AV_AUTHORIZATION_AUTHORIZED => CaptureAccess::Granted,
+        AV_AUTHORIZATION_DENIED | AV_AUTHORIZATION_RESTRICTED => {
+            CaptureAccess::Refuse(media.denied_message())
+        }
+        _ if in_bundle && !has_usage_description => CaptureAccess::Refuse(format!(
+            "ShareX can't ask for {} access: its Info.plist has no {}.",
+            media.label(),
+            media.usage_description_key()
+        )),
+        _ => CaptureAccess::Ask,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::RecordingTarget;
     use std::path::PathBuf;
+
+    #[test]
+    fn capture_access_asks_once_and_refuses_instead_of_hanging() {
+        use CaptureMedia::*;
+        assert_eq!(
+            capture_access(Microphone, AV_AUTHORIZATION_AUTHORIZED, true, true),
+            CaptureAccess::Granted
+        );
+        // A grant needs no usage description to be used again.
+        assert_eq!(
+            capture_access(Camera, AV_AUTHORIZATION_AUTHORIZED, true, false),
+            CaptureAccess::Granted
+        );
+        assert_eq!(
+            capture_access(Microphone, AV_AUTHORIZATION_NOT_DETERMINED, true, true),
+            CaptureAccess::Ask
+        );
+        assert_eq!(
+            capture_access(Camera, AV_AUTHORIZATION_NOT_DETERMINED, false, false),
+            CaptureAccess::Ask
+        );
+        // An unknown future status asks; macOS answers it.
+        assert_eq!(capture_access(Camera, 7, true, true), CaptureAccess::Ask);
+
+        for status in [AV_AUTHORIZATION_DENIED, AV_AUTHORIZATION_RESTRICTED] {
+            let CaptureAccess::Refuse(msg) = capture_access(Microphone, status, true, true) else {
+                panic!("status {status} must refuse");
+            };
+            assert!(msg.contains("Privacy & Security > Microphone"), "{msg}");
+        }
+
+        // In a bundle without the key, macOS would quit ShareX when it asks (#1792).
+        let CaptureAccess::Refuse(msg) =
+            capture_access(Camera, AV_AUTHORIZATION_NOT_DETERMINED, true, false)
+        else {
+            panic!("a bundle without NSCameraUsageDescription must not ask");
+        };
+        assert!(msg.contains("NSCameraUsageDescription"), "{msg}");
+    }
 
     fn retina_primary() -> MacDisplayInfo {
         MacDisplayInfo {

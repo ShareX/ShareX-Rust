@@ -10,6 +10,9 @@ mod windows;
 mod windows_clipboard;
 #[cfg(all(unix, not(target_os = "macos")))]
 mod wayland_clipboard;
+// Compiled everywhere for its tests; only Linux (and the other non-macOS Unixes) uses it.
+#[cfg_attr(not(all(unix, not(target_os = "macos"))), allow(dead_code))]
+mod xdg;
 
 use std::path::{Path, PathBuf};
 
@@ -22,6 +25,16 @@ pub fn portable_base_folder(application_folder: &Path) -> PathBuf {
         return folder;
     }
     application_folder.to_path_buf()
+}
+
+/// `Environment.GetFolderPath(SpecialFolder.MyDocuments)`: the user's Documents folder where .NET finds it. On Linux
+/// that is `XDG_DOCUMENTS_DIR`, its `user-dirs.dirs` line, or `~/Documents` (`dirs` has no fallback and ignores the
+/// variable); elsewhere it is `dirs::document_dir`.
+pub fn documents_dir() -> Option<PathBuf> {
+    #[cfg(all(unix, not(target_os = "macos")))]
+    return xdg::documents_dir();
+    #[cfg(not(all(unix, not(target_os = "macos"))))]
+    return dirs::document_dir();
 }
 
 /// `WindowsClipboard.SetImage`: puts `dib` (`CF_DIB`), `png` and `html` (`HTML Format`) on the Windows clipboard.
@@ -44,13 +57,17 @@ pub fn set_owner_only_permissions(path: &Path) -> std::io::Result<()> {
 }
 
 /// Writes `bytes` to `path`, which is created with owner-only permissions (`0600`) on Unix: the file holds a secret
-/// from the moment it is written.
+/// from the moment it is written. The bytes reach the disk before it returns (`FileOptions.WriteThrough`), as the
+/// settings rename the file over the old one next: a power cut after an unflushed rename leaves an empty file.
 pub fn write_owner_only(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
     #[cfg(unix)]
     return unix::write_owner_only(path, bytes);
     #[cfg(not(unix))]
     {
-        std::fs::write(path, bytes)
+        use std::io::Write;
+        let mut file = std::fs::File::create(path)?;
+        file.write_all(bytes)?;
+        file.sync_all()
     }
 }
 
@@ -306,6 +323,19 @@ pub fn rename_no_replace(from: &std::path::Path, to: &std::path::Path) -> std::i
         std::fs::hard_link(from, to)?;
         let _ = std::fs::remove_file(from);
         Ok(())
+    }
+}
+
+/// The Windows system colour `index` (a `GetSysColor` index: `COLOR_HIGHLIGHT` is 13) as `0xAARRGGBB`, which is what
+/// .NET gives a system colour name on Windows (`KnownColorTable.GetSystemColorArgb`). `None` elsewhere: .NET on Linux
+/// and macOS has no system colours and uses fixed values, which the caller holds.
+pub fn system_color(index: i32) -> Option<u32> {
+    #[cfg(windows)]
+    return Some(windows::system_color(index));
+    #[cfg(not(windows))]
+    {
+        let _ = index;
+        None
     }
 }
 

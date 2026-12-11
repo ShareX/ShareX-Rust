@@ -665,6 +665,9 @@ pub fn pages(cx: &App) -> Vec<Page> {
                         check!(m::ApplicationSettingsWindow_ShowClipboardContentViewer, show_clipboard_content_viewer),
                         other_check(m::ApplicationSettingsWindow_DefaultClipboardCopyImageFillBackground, "DefaultClipboardCopyImageFillBackground", true),
                         other_check(m::ApplicationSettingsWindow_UseAlternativeClipboardCopyImage, "UseAlternativeClipboardCopyImage", false),
+                        // Kept for round-tripping only (#1765): 22.5's `ClipboardHelpers.GetImageAlternative2` is
+                        // `GetImage`, so `ClipboardUpload` reads the clipboard the same way with it on or off, as
+                        // `clipboard_read` does on every platform.
                         other_check(m::ApplicationSettingsWindow_UseAlternativeClipboardGetImage, "UseAlternativeClipboardGetImage", false),
                     ],
                 ),
@@ -672,6 +675,8 @@ pub fn pages(cx: &App) -> Vec<Page> {
                     tr(m::ApplicationSettingsWindow_AdvancedImage),
                     vec![
                         other_check(m::ApplicationSettingsWindow_RotateImageByExifOrientationData, "RotateImageByExifOrientationData", true),
+                        // Kept for round-tripping only (#1765): our PNG encoder writes no gAMA, cHRM, sRGB or iCCP
+                        // chunk, so there is nothing to strip.
                         other_check(m::ApplicationSettingsWindow_PNGStripColorSpaceInformation, "PNGStripColorSpaceInformation", false),
                     ],
                 ),
@@ -770,6 +775,12 @@ fn select_first_page(cx: &mut App) {
             let _ = handle.update(cx, |view, _, cx| view.select("general", cx));
         }
     });
+}
+
+/// Reads the Integration page's states from the system again, after something other than the page changed them
+/// (moving the C# app's registrations here, #1764). The page reads them itself whenever the window opens.
+pub fn refresh_integration(cx: &mut App) {
+    integration::refresh(cx);
 }
 
 /// Opens the Application settings window; settings are saved when it closes.

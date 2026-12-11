@@ -9,6 +9,8 @@ mod linux;
 #[cfg(target_os = "macos")]
 mod macos;
 #[cfg(target_os = "windows")]
+mod sspi;
+#[cfg(target_os = "windows")]
 mod windows;
 
 /// Whether this platform provides the Windows Data Protection API (`CryptProtectData` / `CryptUnprotectData`).
@@ -61,6 +63,56 @@ pub fn system_proxy(target: &str) -> Option<String> {
     {
         let _ = target;
         None
+    }
+}
+
+/// An NTLM or Negotiate sign-in to a proxy, through the operating system: SSPI on Windows, as .NET uses it there.
+/// Elsewhere .NET goes through GSSAPI; that is not done here (#1638), so [`NtAuth::AVAILABLE`] is false and the
+/// proxy's other schemes are used.
+pub(crate) struct NtAuth {
+    #[cfg(target_os = "windows")]
+    inner: sspi::NtAuth,
+}
+
+impl NtAuth {
+    /// Whether this platform signs in with NTLM and Negotiate.
+    pub(crate) const AVAILABLE: bool = cfg!(target_os = "windows");
+
+    /// A sign-in with `package` ("NTLM" or "Negotiate") to the proxy `host`, with `credentials` (user name and
+    /// password, the domain left empty as `NetworkCredential` leaves it) or, when `None`, the logged-on user's.
+    pub(crate) fn new(package: &str, host: &str, credentials: Option<(&str, &str)>) -> Result<Self, String> {
+        #[cfg(target_os = "windows")]
+        {
+            // `HTTP/<canonical name>`, as .NET names a proxy it signs in to; an IP address stays as it is.
+            let name = if host.parse::<std::net::IpAddr>().is_ok() { host.to_string() } else { sspi::canonical_name(host).unwrap_or_else(|| host.to_string()) };
+            let credentials = credentials.map(|(user, password)| (user, "", password));
+            sspi::NtAuth::new(package, &format!("HTTP/{name}"), credentials).map(|inner| Self { inner })
+        }
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = (package, host, credentials);
+            Err("NTLM and Negotiate are not spoken on this platform".into())
+        }
+    }
+
+    /// The next token for the proxy, given its last challenge token (empty to start): `Ok(None)` when there is
+    /// nothing more to send.
+    pub(crate) fn step(&mut self, challenge: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        #[cfg(target_os = "windows")]
+        return self.inner.step(challenge);
+        #[cfg(not(target_os = "windows"))]
+        {
+            let _ = challenge;
+            Ok(None)
+        }
+    }
+
+    /// Whether the sign-in is finished on this side.
+    pub(crate) fn is_complete(&self) -> bool {
+        #[cfg(target_os = "windows")]
+        return self.inner.is_complete();
+        #[cfg(not(target_os = "windows"))]
+        true
     }
 }
 
@@ -158,5 +210,20 @@ pub fn dpapi_unprotect_with_entropy(blob: &[u8], entropy: &[u8]) -> Result<Vec<u
     {
         let _ = (blob, entropy);
         Err("DPAPI exists only on Windows".into())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::NtAuth;
+
+    /// NTLM and Negotiate go through SSPI on Windows; elsewhere they are not spoken (D265, D266) and a proxy's other
+    /// schemes are used.
+    #[test]
+    fn ntlm_and_negotiate_are_spoken_on_windows_only() {
+        assert_eq!(NtAuth::AVAILABLE, cfg!(target_os = "windows"));
+        if !NtAuth::AVAILABLE {
+            assert!(NtAuth::new("NTLM", "proxy.example", None).is_err());
+        }
     }
 }

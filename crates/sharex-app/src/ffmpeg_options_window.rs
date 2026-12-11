@@ -60,7 +60,7 @@ pub const VORBIS_QUALITIES: [i32; 11] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10];
 pub const MP3_QUALITIES: [i32; 10] = [9, 8, 7, 6, 5, 4, 3, 2, 1, 0];
 
 /// Whether the FFmpeg options wording is the Windows one. Its strings name `ffmpeg.exe` and DirectShow, which only
-/// Windows has; elsewhere the `..._Unix` strings (`resx/screen_capture`, Rust only) name the binary and the devices plainly.
+/// Windows has; elsewhere the `..._Unix` strings (`locales/screen_capture`, Rust only) name the binary and the devices plainly.
 fn windows_wording(platform: CapturePlatform) -> bool {
     platform == CapturePlatform::Windows
 }
@@ -790,6 +790,10 @@ struct FfmpegOptionsWindow {
     updating_command_box: bool,
     scroll: gpui::ScrollHandle,
     focus: FocusHandle,
+    /// The device discovery running, by number, and the FFmpeg it asks: a newly picked FFmpeg is asked at once, and an
+    /// older answer is dropped.
+    device_request: u64,
+    devices_for: Option<std::path::PathBuf>,
     _subscriptions: Vec<Subscription>,
 }
 
@@ -890,6 +894,8 @@ impl FfmpegOptionsWindow {
             updating_command_box: false,
             scroll: gpui::ScrollHandle::new(),
             focus: sharex_ui::focus::initial_focus(window, cx),
+            device_request: 0,
+            devices_for: None,
             _subscriptions: subs,
         };
         this.refresh_devices(window, cx);
@@ -989,14 +995,17 @@ impl FfmpegOptionsWindow {
     }
 
     fn refresh_devices(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.model.refreshing_devices {
+        let ffmpeg_path = self.resolved_ffmpeg_path(cx);
+        if self.model.refreshing_devices && self.devices_for.as_deref() == Some(ffmpeg_path.as_path()) {
             return;
         }
+        self.device_request += 1;
+        let request = self.device_request;
+        self.devices_for = Some(ffmpeg_path.clone());
         self.model.refreshing_devices = true;
         self.model.device_status = tr(sc::FFmpegOptionsWindow_Looking_for_devices).to_string();
         cx.notify();
 
-        let ffmpeg_path = self.resolved_ffmpeg_path(cx);
         let platform = self.model.platform;
         cx.spawn_in(window, async move |this, cx| {
             let err_path = ffmpeg_path.clone();
@@ -1009,6 +1018,9 @@ impl FfmpegOptionsWindow {
             .await
             .unwrap_or_else(|e| Err((err_path, e.to_string())));
             let _ = this.update_in(cx, |view, window, cx| {
+                if view.device_request != request {
+                    return;
+                }
                 match result {
                     Ok((path, devices)) => view.model.apply_discovered_devices(&path, Ok(devices)),
                     Err((path, err)) => view.model.apply_discovered_devices(&path, Err(err)),

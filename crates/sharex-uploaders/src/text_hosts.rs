@@ -21,10 +21,7 @@ pub const ONETIMESECRET_API_URL: &str = "https://onetimesecret.com/api/v1/share"
 pub const ONETIMESECRET_SHARE_BASE: &str = "https://onetimesecret.com/secret/";
 pub const PASTIE_URL: &str = "http://pastie.org/pastes";
 
-fn basic_auth_header(username: &str, password: &str) -> (String, String) {
-    let token = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
-    ("Authorization".to_string(), format!("Basic {token}"))
-}
+use crate::http::basic_auth_header;
 
 fn is_http_url(u: &str) -> bool {
     let lower = u.trim().to_ascii_lowercase();
@@ -97,10 +94,16 @@ fn pastebin_expiration_code(exp: PastebinExpiration) -> &'static str {
     }
 }
 
-/// Uploads text to Pastebin (`Pastebin.UploadTextCoreAsync`).
+/// Uploads text to Pastebin (`Pastebin.UploadTextCoreAsync`). Pastebin's own text format wins; the task's is used
+/// only when that is empty (`PastebinTextUploaderService.CreateUploader`).
 pub fn pastebin(job: &Job, config: &UploadersConfig, text: &str) -> UploadResult {
     let api_key = option_env!("SHAREX_PASTEBIN_KEY").unwrap_or("");
-    pastebin_upload_at(job, &config.pastebin_settings, api_key, "text", text, PASTEBIN_POST_URL, PASTEBIN_RAW_BASE)
+    pastebin_to(job, config, api_key, text, PASTEBIN_POST_URL, PASTEBIN_RAW_BASE)
+}
+
+/// [`pastebin`] against another endpoint.
+pub fn pastebin_to(job: &Job, config: &UploadersConfig, api_key: &str, text: &str, endpoint: &str, raw_base_url: &str) -> UploadResult {
+    pastebin_upload_at(job, &config.pastebin_settings, api_key, &config.task_text_format, text, endpoint, raw_base_url)
 }
 
 pub fn pastebin_upload_at(
@@ -422,9 +425,15 @@ zxbasic = ZXBasic";
 
 // ---- Paste2 (`Paste2.cs`) ----
 
-/// Uploads text to Paste2 (`Paste2.UploadTextCoreAsync`).
-pub fn paste2(job: &Job, text: &str) -> UploadResult {
-    paste2_upload_at(job, text, "text", "", PASTE2_URL)
+/// Uploads text to Paste2 (`Paste2.UploadTextCoreAsync`) in the task's text format
+/// (`Paste2TextUploaderService.CreateUploader`).
+pub fn paste2(job: &Job, config: &UploadersConfig, text: &str) -> UploadResult {
+    paste2_to(job, config, text, PASTE2_URL)
+}
+
+/// [`paste2`] against another endpoint.
+pub fn paste2_to(job: &Job, config: &UploadersConfig, text: &str, endpoint: &str) -> UploadResult {
+    paste2_upload_at(job, text, &config.task_text_format, "", endpoint)
 }
 
 pub fn paste2_upload_at(job: &Job, text: &str, text_format: &str, description: &str, endpoint: &str) -> UploadResult {
@@ -474,9 +483,16 @@ impl Default for SlexySettings {
     }
 }
 
-/// Uploads text to Slexy (`Slexy.UploadTextCoreAsync`).
-pub fn slexy(job: &Job, text: &str) -> UploadResult {
-    slexy_upload_at(job, text, &SlexySettings::default(), SLEXY_URL)
+/// Uploads text to Slexy (`Slexy.UploadTextCoreAsync`) in the task's text format
+/// (`SlexyTextUploaderService.CreateUploader`).
+pub fn slexy(job: &Job, config: &UploadersConfig, text: &str) -> UploadResult {
+    slexy_to(job, config, text, SLEXY_URL)
+}
+
+/// [`slexy`] against another endpoint.
+pub fn slexy_to(job: &Job, config: &UploadersConfig, text: &str, endpoint: &str) -> UploadResult {
+    let settings = SlexySettings { text_format: config.task_text_format.clone(), ..Default::default() };
+    slexy_upload_at(job, text, &settings, endpoint)
 }
 
 pub fn slexy_upload_at(job: &Job, text: &str, settings: &SlexySettings, endpoint: &str) -> UploadResult {

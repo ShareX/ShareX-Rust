@@ -19,62 +19,385 @@ use serde::{Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
 
 /// The ShareX version this port writes into `ApplicationVersion`, so ShareX reads the files as its own.
-pub const SHAREX_VERSION: &str = "22.4.0";
+pub const SHAREX_VERSION: &str = "22.5.0";
+
+/// What [`load_reported`] found: whether the file itself could be read.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct LoadReport {
+    /// Why the file could not be read, when it exists but neither a strict nor a lenient read worked. The settings
+    /// then came from `.temp`, a backup or the defaults, and the next save replaces the file, so the caller keeps a
+    /// copy of it ([`preserve_unreadable`]) and tells the user.
+    pub unreadable: Option<String>,
+}
 
 /// Loads `path`, falling back to `path.temp`, `<backup>/<name>` and the latest weekly backup; the default
 /// when none can be read.
 pub fn load<T: DeserializeOwned + Default>(path: &Path, backup_folder: Option<&Path>) -> T {
-    load_candidates(path, backup_folder, &mut |text| Ok(serde_json::from_str(text)?))
+    load_reported(path, backup_folder).0
 }
 
-/// [`load`], reading each candidate as a JSON value first and building the settings with `parse`, which may change
-/// the value before it is deserialized (for example to read values a legacy file stores encrypted). A candidate
-/// whose `parse` fails is skipped like one that is not valid JSON.
-pub fn load_with<T: Default>(
+/// [`load`], also saying whether the file itself could be read.
+pub fn load_reported<T: DeserializeOwned + Default>(path: &Path, backup_folder: Option<&Path>) -> (T, LoadReport) {
+    load_candidates(path, backup_folder, &mut |value| Ok(serde_json::from_value(value)?))
+}
+
+/// [`load_reported`], building the settings from each candidate's JSON value with `parse`, which may change the value
+/// before it is deserialized (for example to read values a legacy file stores encrypted). A candidate whose `parse`
+/// fails is skipped like one that is not valid JSON.
+pub fn load_with_reported<T: Default>(
     path: &Path,
     backup_folder: Option<&Path>,
     mut parse: impl FnMut(serde_json::Value) -> anyhow::Result<T>,
-) -> T {
-    load_candidates(path, backup_folder, &mut |text| parse(serde_json::from_str(text)?))
+) -> (T, LoadReport) {
+    load_candidates(path, backup_folder, &mut parse)
+}
+
+/// The paths (object keys from the root) of every object member whose value is `null`, at any depth. `null` items
+/// of arrays are not listed: removing one would move the items after it, and settings point at list items by their
+/// position (`FTPSelectedImage`, `SelectedCustomUploaderImage`, the task overrides).
+pub fn null_members(value: &serde_json::Value) -> Vec<Vec<NullStep>> {
+    fn walk(value: &serde_json::Value, path: &mut Vec<NullStep>, out: &mut Vec<Vec<NullStep>>) {
+        match value {
+            serde_json::Value::Object(map) => {
+                for (k, v) in map {
+                    path.push(NullStep::Key(k.clone()));
+                    if v.is_null() {
+                        out.push(path.clone());
+                    } else {
+                        walk(v, path, out);
+                    }
+                    path.pop();
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (i, v) in items.iter().enumerate() {
+                    path.push(NullStep::Index(i));
+                    walk(v, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(value, &mut Vec::new(), &mut out);
+    out
+}
+
+/// One step of a [`null_members`] path.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NullStep {
+    Key(String),
+    Index(usize),
+}
+
+/// The paths of every text value in `value` that is one of `names`, at any depth: object members and array items.
+fn text_values(value: &serde_json::Value, names: &[String]) -> Vec<Vec<NullStep>> {
+    fn walk(value: &serde_json::Value, names: &[String], path: &mut Vec<NullStep>, out: &mut Vec<Vec<NullStep>>) {
+        match value {
+            serde_json::Value::String(s) if names.contains(s) => out.push(path.clone()),
+            serde_json::Value::Object(map) => {
+                for (k, v) in map {
+                    path.push(NullStep::Key(k.clone()));
+                    walk(v, names, path, out);
+                    path.pop();
+                }
+            }
+            serde_json::Value::Array(items) => {
+                for (i, v) in items.iter().enumerate() {
+                    path.push(NullStep::Index(i));
+                    walk(v, names, path, out);
+                    path.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    walk(value, names, &mut Vec::new(), &mut out);
+    out
+}
+
+/// `value` without the members at `paths` (each a [`null_members`] or [`text_values`] path of `value`). An array item
+/// is removed too, and the items after it move up; the paths are applied last first, so each still points at its
+/// item.
+fn without_members(value: &serde_json::Value, paths: &[&Vec<NullStep>]) -> serde_json::Value {
+    fn parent<'a>(node: &'a mut serde_json::Value, steps: &[NullStep]) -> Option<&'a mut serde_json::Value> {
+        let Some((step, rest)) = steps.split_first() else { return Some(node) };
+        let child = match (step, node) {
+            (NullStep::Key(k), serde_json::Value::Object(m)) => m.get_mut(k)?,
+            (NullStep::Index(i), serde_json::Value::Array(a)) => a.get_mut(*i)?,
+            _ => return None,
+        };
+        parent(child, rest)
+    }
+    let mut out = value.clone();
+    let mut paths = paths.to_vec();
+    paths.sort_unstable_by(|a, b| b.cmp(a));
+    for path in paths {
+        match (path.split_last(), path.split_last().and_then(|(_, parents)| parent(&mut out, parents))) {
+            (Some((NullStep::Key(last), _)), Some(serde_json::Value::Object(m))) => {
+                m.remove(last);
+            }
+            (Some((NullStep::Index(i), _)), Some(serde_json::Value::Array(a))) if *i < a.len() => {
+                a.remove(*i);
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// The smallest document that holds the member at `path` (a [`null_members`] path): each object on the way keeps
+/// only the key on the path, each array only the item on it. With `with_null` the member is there as `null`, else its
+/// object is left without it. The settings structs fill everything else with their defaults.
+fn skeleton(path: &[NullStep], with_null: bool) -> serde_json::Value {
+    use serde_json::Value;
+    let Some((NullStep::Key(last), parents)) = path.split_last() else { return Value::Null };
+    let mut node = serde_json::Map::new();
+    if with_null {
+        node.insert(last.clone(), Value::Null);
+    }
+    let mut node = Value::Object(node);
+    for step in parents.iter().rev() {
+        node = match step {
+            NullStep::Key(k) => Value::Object(serde_json::Map::from_iter([(k.clone(), node)])),
+            NullStep::Index(_) => Value::Array(vec![node]),
+        };
+    }
+    node
+}
+
+/// The `null`s to remove from `value`: all of `fixed`, and of `candidates` those the parse refuses, found by putting
+/// `candidates` back a group at a time and halving a group the parse refuses. `None` when removing all of them does
+/// not parse either. A group goes back only when the parse then succeeds, so the set returned parses.
+fn refused_nulls<'a, T>(
+    value: &serde_json::Value,
+    fixed: Vec<&'a Vec<NullStep>>,
+    candidates: Vec<&'a Vec<NullStep>>,
+    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> Option<Vec<&'a Vec<NullStep>>> {
+    let all: Vec<&Vec<NullStep>> = fixed.iter().chain(&candidates).copied().collect();
+    parse(without_members(value, &all)).ok()?;
+    let mut refused = fixed;
+    let mut pending = if candidates.is_empty() { Vec::new() } else { vec![candidates] };
+    // Invariant: removing `refused` and every pending group parses.
+    while let Some(group) = pending.pop() {
+        let others: Vec<&Vec<NullStep>> = refused.iter().copied().chain(pending.iter().flatten().copied()).collect();
+        if parse(without_members(value, &others)).is_ok() {
+            continue;
+        }
+        if group.len() == 1 {
+            refused.extend(group);
+        } else {
+            let mut first = group;
+            let second = first.split_off(first.len() / 2);
+            pending.push(first);
+            pending.push(second);
+        }
+    }
+    Some(refused)
+}
+
+/// Builds the settings from `value`: as it is first, so a file the structs read keeps every value exactly. If that
+/// fails, without the `null` members the settings types refuse, so each of those takes its default.
+///
+/// Json.NET writes `null` for every reference-type member that has no value, and `SettingsBase` reads a value it
+/// cannot convert by keeping that member's default (`SettingsBase.cs`, the `Error converting value` handler). Most
+/// text and list members are plain `String` and `Vec` here, which refuse a `null`, and one refused value refused the
+/// whole file. Real 22.5 files have them: a GitHub token's `refresh_token`, a Flickr account's `ConsumerPrivateKey`,
+/// and every `[JsonEncrypt]` value that could not be decrypted on this computer.
+///
+/// Only the refused `null`s go: a `null` a member reads as "none" (`Option`, such as a hotkey's `ImageSettings`, which
+/// then follows the defaults) and one in a member kept as raw JSON stay. Array items are never removed
+/// ([`null_members`]). Each `null` is first tried on its own in the smallest document that holds it ([`skeleton`]):
+/// cheap, and without the file's encrypted values, so a file with hundreds of `null`s costs two parses of the whole
+/// file. A `null` that cannot be judged that way (its object does not parse alone), or a result the whole file does
+/// not confirm, is settled by putting `null`s back a group at a time ([`refused_nulls`]). The first error is returned
+/// when no removal helps.
+///
+/// The same handler keeps a member's default when its enum name is one this version does not know (a file from a
+/// later ShareX), and leaves such an item out of a list. The enums read an unknown name as their first value and note
+/// it ([`crate::serde_enum::recording`]); when a read noted one, the text values with that name which the enums refuse
+/// ([`crate::serde_enum::strict`]) are found as the refused `null`s are, and removed, so each member takes its default
+/// ([`without_unknown_names`]).
+pub fn parse_value<T>(
+    value: serde_json::Value,
+    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let (first, unknown) = crate::serde_enum::recording(|| parse(value.clone()));
+    // A read that stopped at a refused `null` may not have reached an unknown name after it (members are read in key
+    // order), so the names are also noted while the `null`s are repaired.
+    let (result, unknown, nulls) = match first {
+        Err(strict) => {
+            let (result, more) = crate::serde_enum::recording(|| without_refused_nulls_after(value.clone(), strict, parse));
+            let mut unknown = unknown;
+            for name in more {
+                if !unknown.contains(&name) {
+                    unknown.push(name);
+                }
+            }
+            (result, unknown, true)
+        }
+        ok => (ok, unknown, false),
+    };
+    if !unknown.is_empty()
+        && let Some(value) = without_unknown_names(&value, &unknown, nulls, parse)
+    {
+        return without_refused_nulls(value, parse);
+    }
+    result
+}
+
+/// `value` without the text values the enums refuse as unknown names (`unknown`, noted while reading it), so each of
+/// those members takes its default and each such list item is left out. `None` when none is refused, or when the file
+/// does not read without them. With `nulls` (the file has `null`s the settings refuse) each try is read without those
+/// ([`without_refused_nulls`]); without, a plain read is enough, as removing a name never adds a refused `null`.
+fn without_unknown_names<T>(
+    value: &serde_json::Value,
+    unknown: &[String],
+    nulls: bool,
+    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> Option<serde_json::Value> {
+    let candidates = text_values(value, unknown);
+    let mut read = |v: serde_json::Value| if nulls { without_refused_nulls(v, parse) } else { parse(v) };
+    let found = crate::serde_enum::strict(|| refused_nulls(value, Vec::new(), candidates.iter().collect(), &mut read))?;
+    if found.is_empty() {
+        return None;
+    }
+    log::warn!("settings read with {} unknown enum value(s) as their member's default: {unknown:?}", found.len());
+    Some(without_members(value, &found))
+}
+
+/// [`parse_value`] of `value` for its `null`s alone: as it is, else without the `null`s the settings refuse.
+fn without_refused_nulls<T>(
+    value: serde_json::Value,
+    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    match parse(value.clone()) {
+        Ok(v) => Ok(v),
+        Err(strict) => without_refused_nulls_after(value, strict, parse),
+    }
+}
+
+/// [`without_refused_nulls`] once reading `value` as it is failed with `strict`.
+fn without_refused_nulls_after<T>(
+    value: serde_json::Value,
+    strict: anyhow::Error,
+    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> anyhow::Result<T> {
+    let nulls = null_members(&value);
+    if nulls.is_empty() {
+        return Err(strict);
+    }
+    let (mut refused, mut unknown) = (Vec::new(), Vec::new());
+    for path in &nulls {
+        if parse(skeleton(path, false)).is_err() {
+            unknown.push(path);
+        } else if parse(skeleton(path, true)).is_err() {
+            refused.push(path);
+        }
+    }
+    let found = refused_nulls(&value, refused, unknown, parse)
+        .or_else(|| refused_nulls(&value, Vec::new(), nulls.iter().collect(), parse));
+    let Some(found) = found else { return Err(strict) };
+    let result = parse(without_members(&value, &found));
+    if result.is_ok() {
+        log::warn!("settings read without {} null value(s) the settings refuse: {strict:#}", found.len());
+    }
+    result.map_err(|_| strict)
+}
+
+/// Keeps a copy of a settings file that could not be read ([`LoadReport::unreadable`]) as
+/// `<folder>/<name>.unreadable-yyyy-MM-dd-HHmmss`, so the save that replaces it (and the backups that rotate after it)
+/// never loses the user's only copy. The name does not start with `<stem>-`, so it is never taken for a weekly backup
+/// nor removed by the backup clean-up. A copy with the same content already there is reused, so a file that stays
+/// unreadable is kept once. The copy is readable by its owner only, as it may hold passwords.
+pub fn preserve_unreadable(path: &Path, folder: &Path) -> anyhow::Result<PathBuf> {
+    let bytes = std::fs::read(path).with_context(|| format!("reading {}", path.display()))?;
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let prefix = format!("{name}.unreadable-");
+    if let Ok(entries) = std::fs::read_dir(folder) {
+        for entry in entries.flatten() {
+            let existing = entry.path();
+            if entry.file_name().to_string_lossy().starts_with(&prefix)
+                && entry.file_type().is_ok_and(|t| t.is_file())
+                && std::fs::read(&existing).is_ok_and(|b| b == bytes)
+            {
+                return Ok(existing);
+            }
+        }
+    }
+    crate::sys::create_dir_all_owner_only(folder).with_context(|| format!("creating {}", folder.display()))?;
+    let mut target = folder.join(format!("{prefix}{}", chrono::Local::now().format("%Y-%m-%d-%H%M%S")));
+    let mut n = 1;
+    while target.exists() {
+        n += 1;
+        target = folder.join(format!("{prefix}{}-{n}", chrono::Local::now().format("%Y-%m-%d-%H%M%S")));
+    }
+    copy_owner_only(path, &target).with_context(|| format!("writing {}", target.display()))?;
+    Ok(target)
 }
 
 fn load_candidates<T: Default>(
     path: &Path,
     backup_folder: Option<&Path>,
-    parse: &mut dyn FnMut(&str) -> anyhow::Result<T>,
-) -> T {
+    parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>,
+) -> (T, LoadReport) {
+    let mut report = LoadReport::default();
     let mut candidates = vec![path.to_path_buf(), with_suffix(path, ".temp")];
     if let (Some(folder), Some(name)) = (backup_folder, path.file_name()) {
         candidates.push(folder.join(name));
-        if let Some(stem) = path.file_stem().map(|s| s.to_string_lossy().into_owned()) {
+        if let (Some(stem), Some(ext)) = (path.file_stem().map(|s| s.to_string_lossy().into_owned()), path.extension().map(|e| e.to_string_lossy().into_owned())) {
             if let Ok(entries) = std::fs::read_dir(folder) {
+                // `GetFiles(backupFolder, name + "-*")`, kept to the weekly backups' own names: the prefix alone also
+                // took another file's backups (`UploadersConfig-mypc.json`, which sorts after every date) and a
+                // `.temp` cut short.
                 let mut weekly: Vec<PathBuf> = entries
                     .filter_map(|e| e.ok().map(|e| e.path()))
-                    .filter(|p| {
-                        p.file_name()
-                            .is_some_and(|n| n.to_string_lossy().starts_with(&format!("{stem}-")))
-                    })
+                    .filter(|p| p.file_name().is_some_and(|n| is_weekly_backup(&n.to_string_lossy(), &stem, &ext)))
                     .collect();
                 weekly.sort();
                 candidates.extend(weekly.pop());
             }
         }
     }
-    for candidate in candidates {
+    for (i, candidate) in candidates.into_iter().enumerate() {
         match read(&candidate, parse) {
             Ok(Some(v)) => {
                 log::info!("settings loaded: {}", candidate.display());
-                return v;
+                return (v, report);
             }
             Ok(None) => {}
-            Err(e) => log::warn!("settings load failed: {}: {e:#}", candidate.display()),
+            Err(e) => {
+                log::warn!("settings load failed: {}: {e:#}", candidate.display());
+                // An empty file (a save cut short) holds nothing to lose.
+                if i == 0 && std::fs::read_to_string(&candidate).map_or(true, |t| !t.trim_start_matches('\u{feff}').trim().is_empty()) {
+                    report.unreadable = Some(format!("{e:#}"));
+                }
+            }
         }
     }
     log::info!("settings not found, using defaults: {}", path.display());
-    T::default()
+    (T::default(), report)
 }
 
-fn read<T>(path: &Path, parse: &mut dyn FnMut(&str) -> anyhow::Result<T>) -> anyhow::Result<Option<T>> {
+/// Whether `name` is a weekly backup of `stem`.`ext` ([`backup_weekly`]): `{stem}-YYYY-MM-Www.{ext}`.
+fn is_weekly_backup(name: &str, stem: &str, ext: &str) -> bool {
+    let Some(date) = name.strip_prefix(stem).and_then(|n| n.strip_prefix('-')).and_then(|n| n.strip_suffix(ext)).and_then(|n| n.strip_suffix('.')) else {
+        return false;
+    };
+    let b = date.as_bytes();
+    b.len() == 11
+        && b.iter().enumerate().all(|(i, c)| match i {
+            4 => *c == b'-',
+            7 => *c == b'-',
+            8 => *c == b'W',
+            _ => c.is_ascii_digit(),
+        })
+}
+
+fn read<T>(path: &Path, parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Result<T>) -> anyhow::Result<Option<T>> {
     if !path.exists() {
         return Ok(None);
     }
@@ -83,7 +406,8 @@ fn read<T>(path: &Path, parse: &mut dyn FnMut(&str) -> anyhow::Result<T>) -> any
     if text.trim().is_empty() {
         anyhow::bail!("file is empty");
     }
-    Ok(Some(parse(text)?))
+    let value: serde_json::Value = serde_json::from_str(text)?;
+    Ok(Some(parse_value(value, parse)?))
 }
 
 /// Saves `value` to `path` through `path.temp`, moving the previous file to `backup_folder` and making a
@@ -156,8 +480,13 @@ fn save_with<T: Serialize>(
 
 /// Restricts a Backup folder an earlier build made, and the weekly backups of `path` in it, to their owner
 /// (`create_dir_all_owner_only` only sets the mode of a folder it creates). A failure is logged, not an error: the
-/// settings are saved by now.
+/// settings are saved by now. Once per file and run: the backups made after it are owner-only from the start, and a
+/// save (three files after every task, with Save settings after task completed) need not list the folder again.
 fn tighten_backups(path: &Path, folder: &Path) {
+    static TIGHTENED: std::sync::OnceLock<std::sync::Mutex<std::collections::HashSet<(PathBuf, PathBuf)>>> = std::sync::OnceLock::new();
+    if !TIGHTENED.get_or_init(Default::default).lock().unwrap_or_else(|e| e.into_inner()).insert((path.to_path_buf(), folder.to_path_buf())) {
+        return;
+    }
     let (Some(stem), Some(ext)) = (path.file_stem(), path.extension()) else {
         return;
     };
@@ -240,6 +569,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn only_dated_backups_count_as_weekly() {
+        assert!(is_weekly_backup("UploadersConfig-2026-12-W50.json", "UploadersConfig", "json"));
+        assert!(!is_weekly_backup("UploadersConfig-mypc.json", "UploadersConfig", "json"));
+        assert!(!is_weekly_backup("UploadersConfig-mypc-2026-12-W50.json", "UploadersConfig", "json"));
+        assert!(!is_weekly_backup("UploadersConfig-2026-12-W50.json.temp", "UploadersConfig", "json"));
+    }
+
+    #[test]
     fn either_the_json_key_or_the_policy_disables_the_update_check() {
         use super::application::update_check_disabled;
         assert!(!update_check_disabled(false, || false));
@@ -315,6 +652,210 @@ mod tests {
         let resolved = back.hotkeys[0].task_settings.resolved(&defaults);
         assert_eq!(resolved.job, crate::HotkeyType::RectangleRegion);
         assert!(resolved.capture_settings.is_some());
+    }
+
+    #[test]
+    fn null_members_are_found_at_any_depth_and_array_items_are_not() {
+        let v = serde_json::json!({"A": null, "B": {"C": null, "D": [1, null, {"E": null, "F": 2}]}, "G": "x"});
+        let k = |s: &str| NullStep::Key(s.into());
+        assert_eq!(
+            null_members(&v),
+            vec![vec![k("A")], vec![k("B"), k("C")], vec![k("B"), k("D"), NullStep::Index(2), k("E")]]
+        );
+        let all = null_members(&v);
+        let refs: Vec<_> = all.iter().collect();
+        assert_eq!(without_members(&v, &refs), serde_json::json!({"B": {"D": [1, null, {"F": 2}]}, "G": "x"}));
+    }
+
+    /// Only the `null`s a type refuses go: an `Option` member's `null` and an unmodelled member's stay.
+    #[test]
+    fn only_refused_nulls_are_removed() {
+        #[derive(serde::Deserialize, Default)]
+        #[serde(default)]
+        struct S {
+            text: String,
+            maybe: Option<Vec<i32>>,
+            list: Vec<S>,
+            #[serde(flatten)]
+            other: serde_json::Map<String, serde_json::Value>,
+        }
+        let value = serde_json::json!({"text": null, "maybe": null, "keep": null,
+            "list": [{"text": "a", "maybe": null}, {"text": null, "maybe": [1], "keep2": null}]});
+        let mut parses = 0;
+        let parsed: S = parse_value(value, &mut |v| {
+            parses += 1;
+            Ok(serde_json::from_value(v)?)
+        })
+        .unwrap();
+        assert_eq!(parsed.text, "");
+        assert!(parsed.maybe.is_none());
+        assert_eq!(parsed.other.get("keep"), Some(&serde_json::Value::Null), "an unmodelled null is kept");
+        assert_eq!(parsed.list.len(), 2, "no item removed");
+        assert!(parsed.list[0].maybe.is_none() && parsed.list[1].maybe == Some(vec![1]));
+        assert_eq!(parsed.list[1].other.get("keep2"), Some(&serde_json::Value::Null));
+        assert_eq!(parses, 1 + 2 * 6 + 2, "the strict parse, six nulls each tried alone with and without, the check and the result");
+        // A null array item the type refuses is not removed, so the file is refused, not shifted.
+        let items = serde_json::json!({"list": [null, {"text": "a"}]});
+        assert!(parse_value(items, &mut |v| Ok(serde_json::from_value::<S>(v)?)).is_err());
+    }
+
+    /// Json.NET writes `null` for a member with no value and `SettingsBase` reads it back; Rust's plain `String` and
+    /// `Vec` members refuse it. The file is read without those `null`s instead of being replaced by the defaults.
+    #[test]
+    fn a_file_with_nulls_is_read_and_one_without_is_read_exactly() {
+        let dir = std::env::temp_dir().join(format!("sharex-core-nulls-{}-{}", std::process::id(), fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("ApplicationConfig.json");
+        std::fs::write(&path, r#"{"ShowTray":false,"CustomScreenshotsPath":null,"HiddenTools":null,"FutureField":null}"#).unwrap();
+        let (config, report): (ApplicationConfig, _) = load_reported(&path, None);
+        assert_eq!(report.unreadable, None);
+        assert!(!config.show_tray, "the values beside the nulls are read");
+        assert!(serde_json::from_str::<ApplicationConfig>(&std::fs::read_to_string(&path).unwrap()).is_err(), "the strict read refuses it");
+        // Without a refused null, the strict read keeps every value, a null in an unmodelled member too.
+        std::fs::write(&path, r#"{"ShowTray":false,"FutureField":null}"#).unwrap();
+        let (config, _): (ApplicationConfig, _) = load_reported(&path, None);
+        assert_eq!(serde_json::to_value(&config).unwrap()["FutureField"], serde_json::Value::Null);
+        assert!(serde_json::to_value(&config).unwrap().as_object().unwrap().contains_key("FutureField"));
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A hotkey whose `ImageSettings` is `null` follows the default image settings. A refused `null` beside it (its
+    /// `Description`) must not turn that section into one of its own with the default values.
+    #[test]
+    fn a_null_section_stays_none_beside_a_refused_null() {
+        let json = serde_json::json!({"Hotkeys": [{"HotkeyInfo": {"Hotkey": "PrintScreen, Control", "Win": false},
+            "TaskSettings": {"Description": null, "Job": "RectangleRegion", "UseDefaultImageSettings": false, "ImageSettings": null}}]});
+        assert!(serde_json::from_value::<HotkeysConfig>(json.clone()).is_err(), "the strict read refuses the Description");
+        let hotkeys: HotkeysConfig = parse_value(json, &mut |v| Ok(serde_json::from_value(v)?)).unwrap();
+        let task = &hotkeys.hotkeys[0].task_settings;
+        assert_eq!(task.description, "");
+        assert!(task.image_settings.is_none(), "the section still follows the defaults");
+        let mut defaults = TaskSettings::default();
+        defaults.image_settings.get_or_insert_with(Default::default).image_jpeg_quality = 42;
+        assert_eq!(task.resolved(&defaults).image().image_jpeg_quality, 42);
+    }
+
+    /// An enum name this version does not know keeps the member's own default, not the enum's first value, and an
+    /// item with one is left out of a list (`SettingsBase`'s `Error converting value` handler). A text member that
+    /// happens to hold the same name keeps it.
+    #[test]
+    #[allow(dead_code)]
+    fn an_unknown_enum_name_keeps_the_members_default() {
+        crate::named_enum! {
+            enum Shape { Square, Circle, Star }
+        }
+        #[derive(serde::Deserialize, Debug)]
+        #[serde(default)]
+        struct S {
+            shape: Shape,
+            other_shape: Shape,
+            shapes: Vec<Shape>,
+            text: String,
+            inner: Option<Box<S>>,
+        }
+        impl Default for S {
+            fn default() -> Self {
+                S { shape: Shape::Circle, other_shape: Shape::Star, shapes: vec![Shape::Star], text: String::new(), inner: None }
+            }
+        }
+        let json = serde_json::json!({"shape": "Hexagon", "other_shape": "square", "shapes": ["Circle", "Hexagon", "Star"],
+            "text": "Hexagon", "inner": {"shape": "Hexagon", "text": null}});
+        let plain = serde_json::json!({"shape": "Hexagon"});
+        assert_eq!(serde_json::from_value::<S>(plain).unwrap().shape, Shape::Square, "a plain read takes the first value");
+        let s: S = parse_value(json, &mut |v| Ok(serde_json::from_value(v)?)).unwrap();
+        assert_eq!(s.shape, Shape::Circle);
+        assert_eq!(s.other_shape, Shape::Square);
+        assert_eq!(s.shapes, [Shape::Circle, Shape::Star]);
+        assert_eq!(s.text, "Hexagon");
+        let inner = s.inner.unwrap();
+        assert_eq!((inner.shape, inner.text.as_str()), (Shape::Circle, ""), "beside a refused null too");
+        // A refused null read before the unknown name (keys are read in order) stops the first read before the name.
+        let s: S = parse_value(serde_json::json!({"inner": {"text": null}, "shape": "Hexagon"}), &mut |v| {
+            Ok(serde_json::from_value(v)?)
+        })
+        .unwrap();
+        assert_eq!((s.shape, s.other_shape, s.inner.unwrap().text.as_str()), (Shape::Circle, Shape::Star, ""));
+        // Without refused nulls, the search is plain reads: the first read, the check without the name, putting it back,
+        // and the result.
+        let mut parses = 0;
+        let s: S = parse_value(serde_json::json!({"shape": "Hexagon", "inner": null}), &mut |v| {
+            parses += 1;
+            Ok(serde_json::from_value(v)?)
+        })
+        .unwrap();
+        assert_eq!((s.shape, parses), (Shape::Circle, 4));
+        // Different unknown names before and after the refused null.
+        let s: S = parse_value(serde_json::json!({"inner": {"text": null}, "other_shape": "Hexagon", "shape": "Pentagon"}), &mut |v| {
+            Ok(serde_json::from_value(v)?)
+        })
+        .unwrap();
+        assert_eq!((s.shape, s.other_shape), (Shape::Circle, Shape::Star));
+        let s: S = parse_value(serde_json::json!({"inner": {"other_shape": "Hexagon", "text": null}, "shape": "Pentagon"}), &mut |v| {
+            Ok(serde_json::from_value(v)?)
+        })
+        .unwrap();
+        assert_eq!((s.shape, s.inner.unwrap().other_shape), (Shape::Circle, Shape::Star));
+
+        // A `[Flags]` member with an unknown flag keeps its default too: a hotkey's after capture tasks.
+        let json = serde_json::json!({"Hotkeys": [{"TaskSettings": {"Description": "Mine",
+            "UseDefaultAfterCaptureJob": false, "AfterCaptureJob": "SaveImageToFile, UploadToTheFuture"}}]});
+        let hotkeys: HotkeysConfig = parse_value(json, &mut |v| Ok(serde_json::from_value(v)?)).unwrap();
+        let task = &hotkeys.hotkeys[0].task_settings;
+        assert_eq!(task.after_capture_job, TaskSettings::default().after_capture_job);
+        assert_eq!((task.description.as_str(), task.use_default_after_capture_job), ("Mine", false));
+        // The same beside refused nulls read before it.
+        let json = serde_json::json!({"Hotkeys": [{"HotkeyInfo": null, "TaskSettings": {"Description": null,
+            "UseDefaultAfterCaptureJob": false, "AfterCaptureJob": "SaveImageToFile, UploadToTheFuture"}}]});
+        let hotkeys: HotkeysConfig = parse_value(json, &mut |v| Ok(serde_json::from_value(v)?)).unwrap();
+        assert_eq!(hotkeys.hotkeys[0].task_settings.after_capture_job, TaskSettings::default().after_capture_job);
+    }
+
+    /// Hundreds of refused `null`s cost two parses of the whole file, not one per `null`.
+    #[test]
+    fn many_refused_nulls_cost_two_whole_parses() {
+        let hotkey = serde_json::json!({"HotkeyInfo": {"Hotkey": "PrintScreen, Control", "Win": false},
+            "TaskSettings": {"Description": null, "Job": "RectangleRegion", "ImageSettings": null}});
+        let json = serde_json::json!({"Hotkeys": vec![hotkey; 500]});
+        let size = json.to_string().len();
+        let (mut whole, mut small) = (0, 0);
+        let hotkeys: HotkeysConfig = parse_value(json, &mut |v| {
+            if v.to_string().len() * 10 > size {
+                whole += 1;
+            } else {
+                small += 1;
+            }
+            Ok(serde_json::from_value(v)?)
+        })
+        .unwrap();
+        assert_eq!(hotkeys.hotkeys.len(), 500);
+        assert!(hotkeys.hotkeys.iter().all(|h| h.task_settings.image_settings.is_none()));
+        assert_eq!(whole, 3, "the strict parse, the check and the result");
+        assert_eq!(small, 2 * 1000);
+    }
+
+    #[test]
+    fn an_unreadable_file_is_reported_and_an_empty_or_missing_one_is_not() {
+        let dir = std::env::temp_dir().join(format!("sharex-core-unreadable-{}-{}", std::process::id(), fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("HotkeysConfig.json");
+        let backup = dir.join("Backup");
+        let (_, report): (HotkeysConfig, _) = load_reported(&path, Some(&backup));
+        assert_eq!(report.unreadable, None, "missing");
+        std::fs::write(&path, "  ").unwrap();
+        let (_, report): (HotkeysConfig, _) = load_reported(&path, Some(&backup));
+        assert_eq!(report.unreadable, None, "empty");
+        std::fs::write(&path, r#"{"Hotkeys": "not a list"}"#).unwrap();
+        let (_, report): (HotkeysConfig, _) = load_reported(&path, Some(&backup));
+        assert!(report.unreadable.is_some());
+        let kept = preserve_unreadable(&path, &backup).unwrap();
+        assert!(kept.starts_with(&backup));
+        assert!(!kept.file_name().unwrap().to_string_lossy().starts_with("HotkeysConfig-"), "never a weekly backup");
+        // Another unreadable content is kept beside the first.
+        std::fs::write(&path, r#"{"Hotkeys": 7}"#).unwrap();
+        let second = preserve_unreadable(&path, &backup).unwrap();
+        assert_ne!(kept, second);
+        assert!(kept.exists() && second.exists());
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

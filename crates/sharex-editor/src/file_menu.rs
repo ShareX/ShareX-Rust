@@ -28,7 +28,8 @@ pub fn add_recent_file(options: &mut EditorOptions, path: &str) {
     }
     options.recent_image_files.retain(|p| p != path);
     options.recent_image_files.insert(0, path.to_string());
-    options.recent_image_files.truncate(options.max_recent_image_files);
+    let max = options.max_recent_files();
+    options.recent_image_files.truncate(max);
 }
 
 /// A size typed in the dialog: whole pixels from 1 to 10000 (`NumericUpDown Minimum="1" Maximum="10000"`).
@@ -197,7 +198,7 @@ impl EditorView {
             .border_1()
             .border_color(hsla(p.border))
             .rounded(px(4.0))
-            .shadow(vec![gpui::BoxShadow { color: hsla(Rgba8::argb(0x40000000)), offset: gpui::point(px(0.0), px(4.0)), blur_radius: px(10.0), spread_radius: px(0.0), inset: false }])
+            // No shadow: `NewImageDialogView` declares `BoxShadow="0 4 10 0 #40000000"`, but none shows around it in the modal host (measured on Windows, #1751).
             .flex()
             .flex_col()
             .child(div().bg(hsla(p.background_toolbar)).border_b_1().border_color(hsla(p.border)).px(px(14.0)).py(px(8.0)).text_size(px(15.0)).child(tr(s::NewImageDialogView_Title)))
@@ -282,6 +283,10 @@ mod tests {
         assert_eq!(o.recent_image_files, vec!["d", "b", "c"]);
         add_recent_file(&mut o, "");
         assert_eq!(o.recent_image_files.len(), 3);
+        // A hand-edited negative maximum keeps no files.
+        o.max_recent_image_files = -1;
+        add_recent_file(&mut o, "e");
+        assert!(o.recent_image_files.is_empty());
     }
 
     #[test]

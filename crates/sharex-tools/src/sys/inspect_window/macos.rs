@@ -99,7 +99,7 @@ mod tests {
     use sharex_capture::PixelRect;
 
     fn window(handle: u64, title: &str, x: i32) -> WindowInfo {
-        WindowInfo { title: title.into(), app_name: "App".into(), pid: 42, bounds: PixelRect { x, y: 0, width: 100, height: 100 }, handle }
+        WindowInfo { title: title.into(), app_name: "App".into(), pid: 42, bounds: PixelRect { x, y: 0, width: 100, height: 100 }, handle, kind: sharex_capture::WindowKind::Window }
     }
 
     #[test]

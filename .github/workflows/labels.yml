@@ -48,7 +48,8 @@ jobs:
             if (key) {
               labels.add('compositor:' + names[key]);
               if (['sway', 'river', 'labwc', 'wayfire'].includes(names[key])) labels.add('compositor:wlroots');
-            } else if (compositor) {
+            } else if (compositor && !compositor.startsWith('unknown')) {
+              // `--diagnose` prints `unknown (desktop: ...)` when it found none: that is no desktop to label.
               labels.add('compositor:other');
             }
             const sandbox = (field('Sandbox') || '').trim().toLowerCase();

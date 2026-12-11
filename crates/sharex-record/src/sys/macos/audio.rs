@@ -1,7 +1,10 @@
 //! macOS CoreAudio HAL endpoint enumeration, `CMSampleBuffer` -> [`AudioMixer`] bridge,
 //! and `AVCaptureSession` microphone capture fallback for macOS 13–14.
 
-use super::config::{MacOsVersion, PcmFormatSpec, PcmSampleKind, convert_pcm_to_stereo_f32_48k};
+use super::config::{
+    CaptureMedia, MacOsVersion, PcmFormatSpec, PcmSampleKind, convert_pcm_to_stereo_f32_48k,
+};
+use super::permission::ensure_capture_access;
 use crate::{AudioDevice, AudioMixer, RecordingClock};
 use anyhow::{Result, anyhow, bail};
 use dispatch2::{DispatchQueue, DispatchQueueAttr, DispatchRetained};
@@ -9,7 +12,7 @@ use objc2::rc::Retained;
 use objc2::runtime::{AnyObject, NSObject, NSObjectProtocol, ProtocolObject};
 use objc2::{AnyThread, DefinedClass, define_class, msg_send};
 use objc2_av_foundation::{
-    AVAuthorizationStatus, AVCaptureAudioDataOutput, AVCaptureAudioDataOutputSampleBufferDelegate,
+    AVCaptureAudioDataOutput, AVCaptureAudioDataOutputSampleBufferDelegate,
     AVCaptureConnection, AVCaptureDevice, AVCaptureDeviceDiscoverySession, AVCaptureDeviceInput,
     AVCaptureDevicePosition, AVCaptureDeviceType, AVCaptureDeviceTypeBuiltInMicrophone,
     AVCaptureDeviceTypeExternal, AVCaptureDeviceTypeExternalUnknown,
@@ -465,13 +468,7 @@ impl AvCaptureMicSession {
         let media = unsafe { AVMediaTypeAudio }
             .ok_or_else(|| anyhow!("AVMediaTypeAudio is unavailable."))?;
 
-        let auth = unsafe { AVCaptureDevice::authorizationStatusForMediaType(media) };
-        if auth == AVAuthorizationStatus::Denied || auth == AVAuthorizationStatus::Restricted {
-            bail!(
-                "Microphone permission is denied. Enable Microphone access for ShareX in \
-                 System Settings -> Privacy & Security -> Microphone."
-            );
-        }
+        ensure_capture_access(CaptureMedia::Microphone)?;
 
         let device = if let Some(uid) = device_id.filter(|s| !s.trim().is_empty()) {
             let ns_uid = NSString::from_str(uid);

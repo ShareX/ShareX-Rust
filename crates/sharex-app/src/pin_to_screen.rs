@@ -228,10 +228,11 @@ pub fn pin(image: RgbaImage, location: Option<(i32, i32)>, task: &TaskSettings, 
         // A plain popup at exactly these desktop pixels, without Windows 11's frame.
         crate::platform::make_popup(window, true, Some((x, y, w, h)), top_most, cx);
         // On top, or at the normal level so other windows can cover it: on macOS the floating level, as after Stay
-        // on top is turned off and on again; on Windows `make_popup` above settles it after the update.
+        // on top is turned off and on again; on Windows `make_popup` above settles it after the update; on X11
+        // `_NET_WM_STATE_ABOVE`.
         crate::platform::set_topmost(window, top_most);
-        // The same on X11 (nothing elsewhere): no frame, off the taskbar, on top, and moved to its place, which the
-        // window manager doesn't take from GPUI (#1169).
+        // The rest of `make_popup` on X11 (nothing elsewhere): no frame, off the taskbar, and moved to its place, which
+        // the window manager doesn't take from GPUI (#1169).
         sharex_ui::native::make_frameless(window, top_most);
         if sharex_ui::native::wm_places_windows(window) {
             crate::platform::set_placed_window_rect(window, (x, y, w, h), cx);
@@ -469,7 +470,7 @@ impl PinnedImage {
     fn apply_options(&mut self, options: PinToScreenOptions, window: &mut Window, cx: &mut Context<Self>) {
         self.options = options;
         (self.save_options)(&self.options, cx);
-        sharex_ui::native::set_placed_topmost(window, self.options.top_most);
+        crate::platform::set_topmost(window, self.options.top_most);
         // Scaled again: the quality may have changed.
         self.shown_size = (0, 0);
         self.resize(self.options.keep_center_location, window, cx);
@@ -624,6 +625,7 @@ fn icon_button(id: &'static str, icon_key: &'static str, tip: &'static str, p: &
 impl Render for PinnedImage {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
+        let shadow_scale = window.scale_factor();
         // `OnScalingChanged`: keep the image pixel for pixel on a monitor with another scale. Windows also gives the
         // window its own size for the new scale, sometimes after ours, so whenever the window is not the size the
         // image needs, it is sized again right after this frame.
@@ -686,13 +688,7 @@ impl Render for PinnedImage {
                     .bg(hsla(self.options.background_color.0))
                     .when(border > 0, |d| d.border(dip(border)).border_color(hsla(self.options.border_color.0)))
                     .when(self.options.shadow, |d| {
-                        d.shadow(vec![gpui::BoxShadow {
-                            color: hsla(Rgba8 { r: 0, g: 0, b: 0, a: 110 }),
-                            offset: point(px(0.0), px(3.0)),
-                            blur_radius: px(14.0),
-                            spread_radius: px(0.0),
-                            inset: false,
-                        }])
+                        d.shadow(vec![sharex_ui::shadow::from_avalonia(shadow_scale, 0.0, 3.0, 14.0, 0.0, Rgba8 { r: 0, g: 0, b: 0, a: 110 })])
                     })
                     .children(self.shown.clone().map(|shown| img(shown).w(dip(iw)).h(dip(ih)))),
             )

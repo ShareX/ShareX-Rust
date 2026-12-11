@@ -59,9 +59,9 @@ pub struct Renderer {
     blurred: HashMap<u32, Arc<Pixmap>>,
     regions: HashMap<(Uuid, u64), Arc<(Pixmap, IntRect)>>,
     /// Pixmaps of image annotations, by image identity.
-    images: HashMap<usize, Arc<Pixmap>>,
+    images: HashMap<ImageKey, Arc<Pixmap>>,
     /// Emoji stickers, by code points and drawn size in device pixels.
-    emoji: HashMap<(String, u32), Arc<Pixmap>>,
+    emoji: HashMap<EmojiKey, Arc<Pixmap>>,
     /// The annotation being drawn, moved or resized: its effect is drawn from a whole-image copy.
     interacting: Option<Uuid>,
     /// Whole-image effect copies for dragging (`CreateInteractionCacheBitmap`), newest last.
@@ -229,10 +229,10 @@ impl Renderer {
     /// is scaled instead, and a new one is drawn with room to grow, so a drag draws the emoji a few times instead of
     /// on every frame (`RenderInteractiveStickerBitmap`). The exact size is drawn once the drag ends.
     fn emoji_pixmap(&mut self, unicode: &str, size: u32, scale: f32, interactive: bool) -> Option<Arc<Pixmap>> {
-        if let Some(p) = self.emoji.get(&(unicode.to_string(), size)) {
+        if let Some(p) = self.emoji.get(&(unicode.to_string(), size, scale.to_bits())) {
             return Some(p.clone());
         }
-        if interactive && let Some(p) = nearest_emoji(&self.emoji, unicode, size) {
+        if interactive && let Some(p) = nearest_emoji(&self.emoji, unicode, size, scale) {
             return Some(p);
         }
         if self.emoji.len() >= 256 {
@@ -240,7 +240,7 @@ impl Renderer {
         }
         let drawn = if interactive { interactive_emoji_size(size) } else { size };
         let p = Arc::new(emoji::render(unicode, drawn, emoji::STICKER_PADDING * scale)?);
-        self.emoji.insert((unicode.to_string(), drawn), p.clone());
+        self.emoji.insert((unicode.to_string(), drawn, scale.to_bits()), p.clone());
         Some(p)
     }
 
@@ -621,7 +621,7 @@ impl Renderer {
                 draw_text(target, transform, a.stroke_color, style.color);
             }
             Kind::Image { image, .. } => {
-                let key = Arc::as_ptr(&image.0) as usize;
+                let key = ImageKey::of(&image.0);
                 let pixmap = self
                     .images
                     .entry(key)
@@ -673,11 +673,11 @@ impl Renderer {
     pub fn retain(&mut self, document: &Document) {
         let ids: std::collections::HashSet<Uuid> = document.annotations.iter().map(|a| a.id).collect();
         self.regions.retain(|(id, _), _| ids.contains(id));
-        let images: std::collections::HashSet<usize> = document
+        let images: std::collections::HashSet<ImageKey> = document
             .annotations
             .iter()
             .filter_map(|a| match &a.kind {
-                Kind::Image { image, .. } => Some(Arc::as_ptr(&image.0) as usize),
+                Kind::Image { image, .. } => Some(ImageKey::of(&image.0)),
                 _ => None,
             })
             .collect();
@@ -692,18 +692,23 @@ const EMOJI_GROW_ROOM: f32 = 1.25;
 const EMOJI_MAX_UPSCALE: f32 = 1.15;
 const EMOJI_MAX_DOWNSCALE: f32 = 2.0;
 
+/// An emoji drawing: the emoji, the square's side in pixels and the view scale's bits. The padding is
+/// `STICKER_PADDING` times the scale, so the same side drawn at another scale (the canvas on a 200% display and the
+/// saved image) has another padding.
+type EmojiKey = (String, u32, u32);
+
 fn interactive_emoji_size(size: u32) -> u32 {
     (size as f32 * EMOJI_GROW_ROOM).ceil() as u32
 }
 
 /// The cached drawing of `unicode` closest to `size` that scales to it without looking soft: the smallest one at least
 /// as large, else the largest one a little smaller.
-fn nearest_emoji(cache: &HashMap<(String, u32), Arc<Pixmap>>, unicode: &str, size: u32) -> Option<Arc<Pixmap>> {
+fn nearest_emoji(cache: &HashMap<EmojiKey, Arc<Pixmap>>, unicode: &str, size: u32, scale: f32) -> Option<Arc<Pixmap>> {
     let size = size as f32;
     let fits = |s: u32| (size / EMOJI_MAX_UPSCALE..=size * EMOJI_MAX_DOWNSCALE).contains(&(s as f32));
-    let sizes = cache.keys().filter(|(u, s)| u == unicode && fits(*s)).map(|(_, s)| *s);
+    let sizes = cache.keys().filter(|(u, s, k)| u == unicode && *k == scale.to_bits() && fits(*s)).map(|(_, s, _)| *s);
     let best = sizes.min_by_key(|&s| if s as f32 >= size { (0, s) } else { (1, u32::MAX - s) })?;
-    cache.get(&(unicode.to_string(), best)).cloned()
+    cache.get(&(unicode.to_string(), best, scale.to_bits())).cloned()
 }
 
 /// Draws `pixmap` stretched over `rect` (`Image` with `Stretch.Fill`).
@@ -980,7 +985,7 @@ fn figures_bounds(figures: &[Figure]) -> Option<tiny_skia::Rect> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use sharex_annotate::{Editor, EditorOptions, EditorTool, Modifiers};
+    use sharex_annotate::{ArrowStyle, Editor, EditorOptions, EditorTool, Modifiers};
     use tiny_skia::PixmapPaint;
 
     #[test]
@@ -1136,8 +1141,14 @@ mod tests {
                         let channels = |p: &tiny_skia::PremultipliedColorU8| [p.red(), p.green(), p.blue(), p.alpha()];
                         let diffs: Vec<u8> = whole.pixels().iter().zip(banded.pixels()).map(|(x, y)| channels(x).iter().zip(channels(y)).map(|(a, b)| a.abs_diff(b)).max().unwrap_or(0)).collect();
                         let (apart, differ) = (diffs.iter().max().copied().unwrap_or(0), diffs.iter().filter(|&&d| d > 0).count());
-                        // Measured: at most 128 of 500K pixels, one level apart, and none at 100% with a 2x zoom.
-                        assert!(apart <= 1 && differ <= 200, "zoom {zoom}, view {view:?}, ellipse {ellipse}, {quality:?}: {differ} pixels up to {apart} levels apart");
+                        // Which pixels come out a level apart depends on where the bands start, and so on the machine:
+                        // `par_bands` makes up to two bands for each of the pool's min(cores, 6) threads, fewer for a
+                        // small fill. Measured on x86 with 1 to 6 threads: at most 1,070 of the target's 990K pixels,
+                        // never more than one level apart, and none at 100% with a 2x zoom, where the pattern's
+                        // transform is exact; arm64 with 3 threads gave the same 1,070. A band's pattern 1/256 pixel off
+                        // still stays within a level but makes 229K pixels differ, so the count is what catches it.
+                        let limit = if view == Transform::identity() && zoom == 2.0 { 0 } else { 5_000 };
+                        assert!(apart <= 1 && differ <= limit, "zoom {zoom}, view {view:?}, ellipse {ellipse}, {quality:?}: {differ} pixels up to {apart} levels apart");
                     }
                 }
             }
@@ -1354,6 +1365,36 @@ mod tests {
         }
         // 1x moves 1 to 3, 1.5x moves 2 and 3, the recolor and the last frame.
         assert!(SHADOW_HITS.get() - hits_before >= 7, "{} cache hits", SHADOW_HITS.get() - hits_before);
+    }
+
+    /// An arrow whose style changes between frames, drawn by a renderer that holds the strokes and shadows of the
+    /// styles before, has the shadow of its new style: the arrow's own body blurred, at 100% and at 200% (#1590).
+    #[test]
+    fn an_arrow_switched_to_another_style_has_the_shadow_of_that_style() {
+        let mut e = Editor::new(RgbaImage::new(400, 300), EditorOptions::default());
+        e.options.shadow = true;
+        e.set_tool(EditorTool::Arrow);
+        e.press(Point::new(60.0, 150.0), Modifiers::default());
+        e.drag(Point::new(190.0, 150.0), Modifiers::default());
+        e.release(Point::new(190.0, 150.0), Modifiers::default());
+        let mut a = e.document.annotations[0].clone();
+        assert!(a.shadow.is_some());
+        for view in [View::identity(), View { transform: Transform::from_scale(2.0, 2.0), scale: 2.0 }] {
+            let mut r = Renderer::new();
+            for style in [ArrowStyle::Classic, ArrowStyle::Line, ArrowStyle::Modern, ArrowStyle::Line, ArrowStyle::Double, ArrowStyle::Basic, ArrowStyle::Line] {
+                if let Kind::Arrow { style: s, .. } = &mut a.kind {
+                    *s = style;
+                }
+                // The whole image at the view's scale, so the arrow and its shadow are never cut.
+                let mut expected = Pixmap::new((400.0 * view.scale) as u32, (300.0 * view.scale) as u32).unwrap();
+                expected.fill(Color::WHITE);
+                let mut actual = expected.clone();
+                whole_target_shadow(&mut Renderer::new(), &mut expected, &e, &a, view);
+                r.draw(&mut actual, &e.document, [&a], view, &|_| 0.0);
+                let differ = expected.pixels().iter().zip(actual.pixels()).filter(|(x, y)| x != y).count();
+                assert_eq!(differ, 0, "{style:?} at scale {}: {differ} pixels differ", view.scale);
+            }
+        }
     }
 
     #[test]
@@ -1688,22 +1729,23 @@ mod spotlight_tests {
 mod emoji_cache_tests {
     use super::*;
 
-    fn cache(sizes: &[u32]) -> HashMap<(String, u32), Arc<Pixmap>> {
-        sizes.iter().map(|&s| (("1f600".to_string(), s), Arc::new(Pixmap::new(s, s).unwrap()))).collect()
+    fn cache(sizes: &[u32]) -> HashMap<EmojiKey, Arc<Pixmap>> {
+        sizes.iter().map(|&s| (("1f600".to_string(), s, 1f32.to_bits()), Arc::new(Pixmap::new(s, s).unwrap()))).collect()
     }
 
     #[test]
     fn resizing_reuses_a_near_drawing() {
         let c = cache(&[100, 160, 400]);
         // The smallest one at least as large wins.
-        assert_eq!(nearest_emoji(&c, "1f600", 150).unwrap().width(), 160);
-        assert_eq!(nearest_emoji(&c, "1f600", 90).unwrap().width(), 100);
+        assert_eq!(nearest_emoji(&c, "1f600", 150, 1.0).unwrap().width(), 160);
+        assert_eq!(nearest_emoji(&c, "1f600", 90, 1.0).unwrap().width(), 100);
         // A little smaller is enlarged when nothing larger fits.
-        assert_eq!(nearest_emoji(&c, "1f600", 450).unwrap().width(), 400);
-        // Too far either way, or another emoji: drawn again.
-        assert!(nearest_emoji(&c, "1f600", 40).is_none());
-        assert!(nearest_emoji(&c, "1f600", 600).is_none());
-        assert!(nearest_emoji(&c, "1f44d", 160).is_none());
+        assert_eq!(nearest_emoji(&c, "1f600", 450, 1.0).unwrap().width(), 400);
+        // Too far either way, another emoji, or another scale (another padding): drawn again.
+        assert!(nearest_emoji(&c, "1f600", 40, 1.0).is_none());
+        assert!(nearest_emoji(&c, "1f600", 600, 1.0).is_none());
+        assert!(nearest_emoji(&c, "1f44d", 160, 1.0).is_none());
+        assert!(nearest_emoji(&c, "1f600", 160, 2.0).is_none());
     }
 
     /// A drag that grows an emoji from 100 to 300 pixels draws it a few times, not once per size.
@@ -1718,6 +1760,15 @@ mod emoji_cache_tests {
         // The exact size once the drag ends.
         let p = r.emoji_pixmap("1f600", 300, 1.0, false);
         assert!(p.is_none() || p.unwrap().width() == 300);
+    }
+
+    /// The same side drawn at another scale has another padding, so it is drawn again rather than taken from the cache.
+    #[test]
+    fn a_drawing_at_another_scale_is_not_reused() {
+        let mut r = Renderer::default();
+        let Some(canvas) = r.emoji_pixmap("1f600", 160, 2.0, false) else { return };
+        let saved = r.emoji_pixmap("1f600", 160, 1.0, false).unwrap();
+        assert!(!Arc::ptr_eq(&canvas, &saved));
     }
 }
 

@@ -629,11 +629,6 @@ fn crop_and_resize(
     canvas
 }
 
-/// `Math.Round`: to the nearest whole number, halves to even.
-fn round_half_even(value: f64) -> f64 {
-    value.round_ties_even()
-}
-
 /// Seconds to centiseconds, rounded down, allowing for the binary error of a value that was centiseconds
 /// divided by 100.
 fn floor_centiseconds(seconds: f64) -> i64 {
@@ -795,7 +790,7 @@ impl GifTrimmerDocument {
         let centiseconds = if seconds.is_nan() {
             0
         } else {
-            round_half_even((seconds * 100.0).clamp(0.0, duration)) as u64
+            (seconds * 100.0).clamp(0.0, duration).round_ties_even() as u64
         };
         let index = match self.starts.binary_search(&centiseconds) {
             Ok(index) => index,
@@ -865,8 +860,9 @@ impl GifTrimmerDocument {
 
         let (width, height) = canvas.dimensions();
         let scale = (f64::from(max_dimension) / f64::from(width.max(height))).min(1.0);
-        let scaled_width = (round_half_even(f64::from(width) * scale) as u32).max(1);
-        let scaled_height = (round_half_even(f64::from(height) * scale) as u32).max(1);
+        // `Math.Round`: halves to even.
+        let scaled_width = ((f64::from(width) * scale).round_ties_even() as u32).max(1);
+        let scaled_height = ((f64::from(height) * scale).round_ties_even() as u32).max(1);
         if (scaled_width, scaled_height) == (width, height) {
             return Ok(Some(canvas));
         }
@@ -1409,7 +1405,7 @@ impl GifTrimmerState {
     /// `OutputSize`: the crop box scaled, each side rounded and kept within 1 to 65535.
     pub fn output_size(&self) -> (u32, u32) {
         let side = |length: u32| {
-            round_half_even(f64::from(length) * self.scale)
+            (f64::from(length) * self.scale).round_ties_even()
                 .clamp(1.0, f64::from(MAX_OUTPUT_DIMENSION)) as u32
         };
         (side(self.crop.width), side(self.crop.height))

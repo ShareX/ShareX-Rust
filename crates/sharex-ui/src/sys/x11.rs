@@ -16,7 +16,7 @@ use x11rb::protocol::randr::ConnectionExt as _;
 use x11rb::protocol::shape::{ConnectionExt as _, SK, SO};
 use x11rb::protocol::xproto::{
     AtomEnum, ClientMessageEvent, ClipOrdering, ConfigureWindowAux, ConnectionExt as _, EventMask, Gravity, InputFocus, KeyButMask,
-    MapState, PropMode, Rectangle, UnmapNotifyEvent, UNMAP_NOTIFY_EVENT,
+    MapState, PropMode, Rectangle, StackMode, UnmapNotifyEvent, UNMAP_NOTIFY_EVENT,
 };
 use x11rb::rust_connection::RustConnection;
 use x11rb::wrapper::ConnectionExt as _;
@@ -68,6 +68,64 @@ struct X {
     retaken: Mutex<HashSet<u32>>,
     /// The windows that show ShareX's icon ([`set_icon_before_map`]).
     iconed: Mutex<HashSet<u32>>,
+    /// The modeless dialogs and their owners ([`set_owner`], [`release_modeless_dialogs`]).
+    modeless: Mutex<ModelessDialogs>,
+}
+
+/// The dialogs shown with C#'s `Show(owner)` (the icon pack prompt), each with its owner and whether it is off that
+/// owner (`WM_TRANSIENT_FOR` taken away) until the owner is back on screen ([`release_modeless_dialogs`]).
+#[derive(Debug, Default)]
+struct ModelessDialogs(Vec<Modeless>);
+
+#[derive(Debug)]
+struct Modeless {
+    dialog: u32,
+    owner: u32,
+    released: bool,
+}
+
+impl ModelessDialogs {
+    /// Adds `dialog` on `owner`, already off it when its owner isn't on screen (`released`).
+    fn add(&mut self, dialog: u32, owner: u32, released: bool) {
+        self.0.retain(|m| m.dialog != dialog);
+        self.0.push(Modeless { dialog, owner, released });
+    }
+
+    /// Whether `owner` has a dialog that is off it (`released`) or still on it.
+    fn has(&self, owner: u32, released: bool) -> bool {
+        self.0.iter().any(|m| m.owner == owner && m.released == released)
+    }
+
+    /// Marks the dialogs still on `owner` as off it and returns them.
+    fn release(&mut self, owner: u32) -> Vec<u32> {
+        let mut changed = Vec::new();
+        for m in self.0.iter_mut().filter(|m| m.owner == owner && !m.released) {
+            m.released = true;
+            changed.push(m.dialog);
+        }
+        changed
+    }
+
+    /// Marks the dialogs off `owner` that are on screen (`shown`) as back on it and returns them. One the user minimized
+    /// meanwhile stays off until the owner is next active, so it keeps its own taskbar entry.
+    fn restore(&mut self, owner: u32, shown: impl Fn(u32) -> bool) -> Vec<u32> {
+        let mut changed = Vec::new();
+        for m in self.0.iter_mut().filter(|m| m.owner == owner && m.released && shown(m.dialog)) {
+            m.released = false;
+            changed.push(m.dialog);
+        }
+        changed
+    }
+
+    /// Forgets the window: as a dialog, and as the owner of any. X may give a closed window's id to another one.
+    fn forget(&mut self, id: u32) {
+        self.0.retain(|m| m.dialog != id && m.owner != id);
+    }
+
+    /// Forgets the dialogs that are gone (`exists` false), and those of an owner that is gone.
+    fn prune(&mut self, exists: impl Fn(u32) -> bool) {
+        self.0.retain(|m| exists(m.dialog) && exists(m.owner));
+    }
 }
 
 /// The connection, made on first use; `None` when the X server can't be reached.
@@ -93,6 +151,7 @@ fn x() -> Option<&'static X> {
                 fixed: Mutex::new(HashMap::new()),
                 retaken: Mutex::new(HashSet::new()),
                 iconed: Mutex::new(HashSet::new()),
+                modeless: Mutex::new(ModelessDialogs::default()),
             })
         };
         connect().map_err(|e| log::warn!("X11 window operations are off: {e:#}")).ok()
@@ -368,6 +427,11 @@ fn sync(x: &X) -> bool {
     x.conn.get_input_focus().ok().and_then(|c| c.reply().ok()).is_some()
 }
 
+/// Whether the window is override-redirect (GPUI's `PopUp`), which the window manager doesn't manage.
+fn override_redirect(x: &X, id: u32) -> bool {
+    x.conn.get_window_attributes(id).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.override_redirect)
+}
+
 /// Whether the window is on screen (mapped, and its parents too).
 fn viewable(x: &X, id: u32) -> bool {
     x.conn.get_window_attributes(id).ok().and_then(|c| c.reply().ok()).is_some_and(|a| a.map_state == MapState::VIEWABLE)
@@ -621,6 +685,20 @@ pub(crate) fn own_frame_open(window: &dyn gpui::PlatformWindow) -> Option<u32> {
     (!attributes.override_redirect).then_some(id)
 }
 
+/// Keeps the window off the taskbar (`_NET_WM_STATE_SKIP_TASKBAR`), as Avalonia's X11 backend does for
+/// `ShowInTaskbar="False"`; it stays on the pager, which Avalonia doesn't ask to skip. An override-redirect window is
+/// never on the taskbar and is left alone. Returns whether the window is an X window.
+pub fn skip_taskbar(window: &Window) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    if override_redirect(x, id) {
+        return true;
+    }
+    if !change_state(x, id, true, [x.atoms._NET_WM_STATE_SKIP_TASKBAR, 0]) {
+        log::warn!("keeping X window {id:#x} off the taskbar failed");
+    }
+    true
+}
+
 /// Takes the window manager's frame away from a window that draws its own (`crate::own_frame`), after GPUI's
 /// `request_decorations`. GPUI asks for no frame only when a compositor draws shadows and the window manager reads
 /// `_GTK_FRAME_EXTENTS` (not openbox or i3); Avalonia asks for none whatever runs, and draws its border and resize grips
@@ -705,6 +783,9 @@ pub(crate) fn window_closed(id: u32) {
     }
     if let Ok(mut above) = x.above.lock() {
         above.remove(&id);
+    }
+    if let Ok(mut dialogs) = x.modeless.lock() {
+        dialogs.forget(id);
     }
 }
 
@@ -816,19 +897,26 @@ fn change_state(x: &X, id: u32, add: bool, states: [u32; 2]) -> bool {
             .and_then(|c| c.reply().ok())
             .and_then(|r| r.value32().map(|v| v.collect()))
             .unwrap_or_default();
-        let wanted = states.into_iter().filter(|&s| s != 0);
-        let next: Vec<u32> = if add {
-            current.iter().copied().chain(wanted.filter(|s| !current.contains(s))).collect()
-        } else {
-            let gone: Vec<u32> = wanted.collect();
-            current.into_iter().filter(|s| !gone.contains(s)).collect()
-        };
+        let next = changed_states(current, add, states);
         let _ = x.conn.change_property32(PropMode::REPLACE, id, x.atoms._NET_WM_STATE, AtomEnum::ATOM, &next);
     }
     // `_NET_WM_STATE_ADD` (1) or `_REMOVE` (0), the two states, and 1: the request comes from an application.
     let message = ClientMessageEvent::new(32, id, x.atoms._NET_WM_STATE, [u32::from(add), states[0], states[1], 1, 0]);
     let sent = x.conn.send_event(false, x.root, EventMask::SUBSTRUCTURE_REDIRECT | EventMask::SUBSTRUCTURE_NOTIFY, message).is_ok();
     sent && x.conn.flush().is_ok()
+}
+
+/// `current`, a window's `_NET_WM_STATE`, with `states` added or taken off (0 is no state), as Avalonia's
+/// `ChangeWMAtoms` writes it to a window that isn't mapped yet.
+pub(crate) fn changed_states(mut current: Vec<u32>, add: bool, states: [u32; 2]) -> Vec<u32> {
+    for state in states.into_iter().filter(|&s| s != 0) {
+        if add && !current.contains(&state) {
+            current.push(state);
+        } else if !add {
+            current.retain(|&s| s != state);
+        }
+    }
+    current
 }
 
 /// Cancels a move or resize the window manager was asked for (`_NET_WM_MOVERESIZE`, GPUI's `start_window_move` and
@@ -1039,9 +1127,14 @@ pub fn mouse_button_down() -> Option<bool> {
 /// Keeps the window above the others (`_NET_WM_STATE_ABOVE`) or not. A window opened right after as its own
 /// ([`set_owner`]) takes that layer from what was asked here, not from the window's state, which the window manager
 /// changes after this returns (i3 never does): the Actions toolbar's editor opens as the bar leaves the top (#1413).
-/// Returns whether the window is an X window.
+/// An override-redirect window (GPUI's `PopUp`) is left alone: no window manager stacks it or lists it, it is already
+/// above the managed windows and off the taskbar, and no [`window_closed`] would forget it. Returns whether the window is
+/// an X window.
 pub fn set_topmost(window: &Window, topmost: bool) -> bool {
     let Some((x, id)) = target(window) else { return false };
+    if override_redirect(x, id) {
+        return true;
+    }
     if let Ok(mut above) = x.above.lock() {
         above.insert(id, topmost);
     }
@@ -1087,9 +1180,20 @@ pub fn owner(window: &Window) -> Option<u32> {
 /// Makes `window` belong to `owner` (`WM_TRANSIENT_FOR`), so the window manager keeps it above its owner; an owner
 /// kept above the others puts it in that layer too, as on Windows. An owner that isn't on screen (minimized, which is
 /// how ShareX hides a window on Linux) is left out: window managers minimize a window with its owner, and would hide it.
-pub fn set_owner(window: &Window, owner: u32) {
+/// A `modeless` one (`Show(owner)`) is remembered, so it can be taken off its owner while ShareX hides the owner and
+/// put back afterwards ([`release_modeless_dialogs`], [`restore_modeless_dialogs`]); one left out now goes on its
+/// owner once the owner is back.
+pub fn set_owner(window: &Window, owner: u32, modeless: bool) {
     let Some((x, id)) = target(window) else { return };
-    if !viewable(x, owner) {
+    let shown = viewable(x, owner);
+    if let Ok(mut dialogs) = x.modeless.lock() {
+        // A new window: any entry under its id is a closed window's.
+        dialogs.forget(id);
+        if modeless {
+            dialogs.add(id, owner, !shown);
+        }
+    }
+    if !shown {
         return;
     }
     let _ = x.conn.change_property32(PropMode::REPLACE, id, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[owner]);
@@ -1097,6 +1201,73 @@ pub fn set_owner(window: &Window, owner: u32) {
         change_state(x, id, true, [x.atoms._NET_WM_STATE_ABOVE, 0]);
     }
     let _ = x.conn.flush();
+}
+
+/// Whether the X window still exists.
+fn exists(x: &X, id: u32) -> bool {
+    x.conn.get_window_attributes(id).ok().and_then(|c| c.reply().ok()).is_some()
+}
+
+/// Takes the modeless dialogs of `window` ([`set_owner`]) off it (`WM_TRANSIENT_FOR`) before ShareX minimizes it, which
+/// is how ShareX hides a window on Linux: openbox, xfwm4 and metacity iconify a transient window with its owner, so the
+/// icon pack prompt went into the taskbar with the main window, and Avalonia's `Hide` (an unmap, which leaves it shown)
+/// and Windows keep it on screen (#1618). The server has the change before this returns, so a window manager reads it
+/// before GPUI's minimize. An owner not on screen keeps them: it took them along already. Returns whether the window is
+/// an X window.
+pub fn release_modeless_dialogs(window: &Window) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    if !x.modeless.lock().is_ok_and(|d| d.has(id, false)) || !viewable(x, id) {
+        return true;
+    }
+    let Ok(mut dialogs) = x.modeless.lock() else { return true };
+    dialogs.prune(|w| exists(x, w));
+    let released = dialogs.release(id);
+    drop(dialogs);
+    if released.is_empty() {
+        return true;
+    }
+    for dialog in &released {
+        let _ = x.conn.delete_property(*dialog, AtomEnum::WM_TRANSIENT_FOR.into());
+    }
+    if !sync(x) {
+        log::warn!("taking the dialogs {released:#x?} off X window {id:#x} failed");
+    }
+    log::debug!("dialogs {released:#x?} taken off X window {id:#x} while it is hidden");
+    true
+}
+
+/// Puts the dialogs [`release_modeless_dialogs`] took off `window` back on it (`WM_TRANSIENT_FOR`) once it is on screen
+/// again, and brings each in front of it, where the owner's activation put the owner. Call it when the window is active
+/// again, however it came back (ShareX showing it, or the taskbar). Nothing happens while it isn't on screen, and a
+/// dialog the user minimized meanwhile stays off it until a later call finds it shown.
+/// Returns whether the window is an X window.
+pub fn restore_modeless_dialogs(window: &Window) -> bool {
+    let Some((x, id)) = target(window) else { return false };
+    // Each activation of the main window comes here: nothing is asked of the X server unless a dialog is off it.
+    if !x.modeless.lock().is_ok_and(|d| d.has(id, true)) || !viewable(x, id) {
+        return true;
+    }
+    let Ok(mut dialogs) = x.modeless.lock() else { return true };
+    dialogs.prune(|w| exists(x, w));
+    let restored = dialogs.restore(id, |dialog| viewable(x, dialog));
+    drop(dialogs);
+    if restored.is_empty() {
+        return true;
+    }
+    let above = keeps_above(x, id);
+    for &dialog in &restored {
+        let _ = x.conn.change_property32(PropMode::REPLACE, dialog, AtomEnum::WM_TRANSIENT_FOR, AtomEnum::WINDOW, &[id]);
+        if above {
+            change_state(x, dialog, true, [x.atoms._NET_WM_STATE_ABOVE, 0]);
+        }
+        // A restack request, which the window manager gets (the window is in its frame) and applies to the frame.
+        let _ = x.conn.configure_window(dialog, &ConfigureWindowAux::new().stack_mode(StackMode::ABOVE));
+    }
+    if x.conn.flush().is_err() {
+        log::warn!("putting the dialogs {restored:#x?} back on X window {id:#x} failed");
+    }
+    log::debug!("dialogs {restored:#x?} back on X window {id:#x}");
+    true
 }
 
 /// Gives an override-redirect window (GPUI's `PopUp`: the full-screen overlays) the keyboard focus (`SetInputFocus`)
@@ -1249,8 +1420,85 @@ pub fn is_x11(window: &Window) -> bool {
 }
 
 #[cfg(test)]
+mod modeless_tests {
+    use super::ModelessDialogs;
+
+    #[test]
+    fn a_hidden_owner_releases_only_its_own_dialogs_once_and_gets_them_back() {
+        let mut d = ModelessDialogs::default();
+        d.add(10, 1, false);
+        d.add(11, 2, false);
+        assert!(d.has(1, false) && !d.has(1, true));
+        assert_eq!(d.release(1), vec![10]);
+        assert!(d.has(1, true) && !d.has(1, false) && !d.has(3, true));
+        // Hidden again (the capture hide while it is in the tray): nothing more to take off.
+        assert!(d.release(1).is_empty());
+        assert_eq!(d.restore(1, |_| true), vec![10]);
+        assert!(d.restore(1, |_| true).is_empty());
+        assert_eq!(d.release(2), vec![11]);
+    }
+
+    #[test]
+    fn a_dialog_opened_over_a_hidden_owner_goes_on_it_when_it_is_back() {
+        let mut d = ModelessDialogs::default();
+        d.add(10, 1, true);
+        assert!(d.release(1).is_empty());
+        assert_eq!(d.restore(1, |_| true), vec![10]);
+    }
+
+    #[test]
+    fn a_dialog_minimized_meanwhile_stays_off_until_it_is_shown() {
+        let mut d = ModelessDialogs::default();
+        d.add(10, 1, false);
+        d.release(1);
+        assert!(d.restore(1, |_| false).is_empty());
+        assert!(d.has(1, true));
+        assert_eq!(d.restore(1, |_| true), vec![10]);
+    }
+
+    #[test]
+    fn a_closed_window_is_forgotten_as_dialog_and_as_owner() {
+        let mut d = ModelessDialogs::default();
+        d.add(10, 1, false);
+        d.add(11, 1, false);
+        d.add(12, 2, false);
+        d.forget(10);
+        d.forget(2);
+        assert_eq!(d.release(1), vec![11]);
+        assert!(d.release(2).is_empty() && !d.has(2, true));
+    }
+
+    #[test]
+    fn closed_dialogs_and_gone_owners_are_forgotten() {
+        let mut d = ModelessDialogs::default();
+        d.add(10, 1, false);
+        d.add(11, 2, false);
+        d.add(12, 3, false);
+        d.add(10, 1, false);
+        assert_eq!(d.0.len(), 3);
+        d.prune(|w| w != 11 && w != 3);
+        assert_eq!(d.release(1), vec![10]);
+        assert!(d.release(2).is_empty());
+        assert!(d.release(3).is_empty());
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn changed_states_adds_each_state_once_and_takes_states_off() {
+        // As `ChangeWMAtoms` before the map: the window's other states stay, a state already there isn't repeated.
+        assert_eq!(changed_states(vec![], true, [7, 0]), [7]);
+        assert_eq!(changed_states(vec![3, 7], true, [7, 0]), [3, 7]);
+        assert_eq!(changed_states(vec![3], true, [7, 8]), [3, 7, 8]);
+        assert_eq!(changed_states(vec![3], true, [7, 7]), [3, 7]);
+        assert_eq!(changed_states(vec![3, 7, 8], false, [7, 0]), [3, 8]);
+        assert_eq!(changed_states(vec![3], false, [7, 8]), [3]);
+        assert_eq!(changed_states(vec![3, 7, 8], false, [7, 8]), [3]);
+        assert_eq!(changed_states(vec![3], true, [0, 0]), [3]);
+    }
 
     #[test]
     fn net_wm_icon_lists_each_size_then_its_argb_pixels() {

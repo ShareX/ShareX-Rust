@@ -1366,7 +1366,7 @@ fn open_prompt(req: PromptRequest, cx: &mut App) {
             if let Some(hidden) = sharex_ui::native::hidden_owner() {
                 sharex_ui::native::set_owner(window, hidden);
             }
-            sharex_ui::native::hide_from_taskbar(sharex_ui::native::native_handle(window));
+            sharex_ui::native::hide_from_taskbar(window);
             crate::platform::set_topmost(window, true);
         }
         cx.new(|cx| PromptDialog::new(req, reply_for_view, opened_for_view, window, cx))

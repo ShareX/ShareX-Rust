@@ -838,8 +838,7 @@ const WEBSITE: &str = "https://getsharex.com";
 /// `UploadManager.UploadImage(ShareXResources.Logo)`, or with `as_file` `UploadImage(Logo, ImageDestination.FileUploader,
 /// DefaultTaskSettings.FileDestination)`: the logo uploaded and nothing else (`AfterCaptureJob = UploadImageToHost`).
 fn test_image_upload(as_file: bool, cx: &mut App) {
-    static LOGO: &[u8] = include_bytes!("../assets/ShareX_Logo.png");
-    let Ok(logo) = image::load_from_memory_with_format(LOGO, image::ImageFormat::Png) else { return };
+    let Ok(logo) = image::load_from_memory_with_format(crate::about_window::LOGO_PNG, image::ImageFormat::Png) else { return };
     let mut task = AppState::get(cx).default_task_settings();
     task.use_default_after_capture_job = false;
     task.after_capture_job = AfterCaptureTasks::UploadImageToHost;

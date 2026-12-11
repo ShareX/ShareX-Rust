@@ -79,8 +79,9 @@ turn of the main thread and returns a task, which cancels the window when droppe
 in a global stores its handle from the build closure (`window.window_handle().downcast()`), so a second request that
 comes before the task has finished finds it.
 
-ShareX also builds `gpui-fast-linux` and `gpui-fast`, patched, from the public
-[ShareX/gpui-fast](https://github.com/ShareX/gpui-fast) (see [DEPENDENCIES.md](DEPENDENCIES.md)). Cargo fetches it
+ShareX also builds four packages patched in the public
+[ShareX/gpui-fast](https://github.com/ShareX/gpui-fast) (see [DEPENDENCIES.md](DEPENDENCIES.md)): `gpui-fast-linux`,
+`gpui-fast`, `gpui-fast-windows` and `accesskit_atspi_common`. Cargo fetches it
 itself, with no clone or sign-in, and its source is under `~/.cargo/git/checkouts/`. The branch `sharex` is GPUI Fast at
 the tag that `gpui-fast-linux` was published from, plus one commit per patch in `crates/gpui_linux`, a row for each in its
 `PATCHES.md`, and `sharex/gpui-fast-linux/Cargo.toml`, the package ShareX builds (version `0.1.22+sharex.N`). To change it,
@@ -89,7 +90,15 @@ then move `rev` in the root `Cargo.toml`, `GPUI_LINUX_VERSION` in `startup_log.r
 The core crate works the same way: its patches are commits in `crates/gpui`, the package ShareX builds is
 `sharex/gpui-fast/Cargo.toml` (also `0.1.22+sharex.N`, its own N), its tests run with
 `cargo test --manifest-path sharex/gpui-fast/Cargo.toml --lib`, and its version is `GPUI_CORE_VERSION` in
-`startup_log.rs`. Both crates come from the same `rev`.
+`startup_log.rs`. All four packages (these two and the two below) come from the same `rev`.
+The Windows platform is a third such package, `sharex/gpui-fast-windows/Cargo.toml` (also `0.1.22+sharex.N`, its own N),
+with its patches in `crates/gpui_windows`; its tests need Windows
+(`cargo test --manifest-path sharex/gpui-fast-windows/Cargo.toml --lib`).
+A crate that GPUI Fast pulls in is patched in the same repository (AGENTS.md rule 14): `sharex/accesskit_atspi_common` is
+AccessKit's published `accesskit_atspi_common` 0.19.1 (reached through `accesskit_unix`), its source in that folder,
+versioned `0.19.1+sharex.N` and tested with `cargo test --manifest-path sharex/accesskit_atspi_common/Cargo.toml`. Each of
+the two has its own `[patch.crates-io]` entry at the same `rev` (#1720, #1226), and `startup_log.rs`'s test checks that
+the lock has them.
 Never push `main` or a tag of that repository: a `v*` tag starts upstream's publish workflow. To move to a new GPUI Fast
 version, rebase `sharex` onto its tag, one patch at a time.
 
@@ -106,18 +115,28 @@ started. On Windows, `pwsh scripts/measure-region-startup.ps1 -Runs 15` measures
 launch each run, in a `-sandbox` ShareX, and prints each step's median, min and max. Build release first. `-Compare`
 measures the debug and the release build and prints their medians side by side.
 
-## A string that exists only in the Rust app
+## UI strings and translations
 
-UI strings come from the C# app's RESX catalogs, copied from `legacy/` to `crates/sharex-l10n/catalogs/` by
-`scripts/legacy-assets.py` ([LEGACY-DRIFT.md](LEGACY-DRIFT.md)); we do not edit either copy. For a string the C# app
-does not have, add it to `crates/sharex-l10n/resx/<catalog>/Strings.resx` (same RESX format, `<catalog>` one of the
-catalog names in `crates/sharex-l10n/build.rs`) and use it as `tr(m::YourKey)`. Its translations go in `Strings.<lang>.resx` beside it,
-named with the language code of the legacy catalogs (`de`, `ja-JP`, `ar-YE`). A language without one falls back to
-English, or, for a key that stands in for a translated ShareX string whose text names something only Windows has
-(D001, D009, D133, D134), to that string's translation: add the pair to `FALLBACKS` in `crates/sharex-l10n/src/merge.rs`. A key
-that clashes with a legacy one, a folder that is not a catalog name, a file other than `Strings[.<lang>].resx`, a
-language the legacy catalogs don't have, or a translated key that `Strings.resx` doesn't have fails the build. Prefer an
-existing translated key (`h::OutputBoxWindow_Close` for a Close button) over a new one.
+Every UI string is in a rust-i18n locale file (version 1 layout), one per catalog and language:
+`crates/sharex-l10n/locales/<catalog>/<lang>.yml`, `<catalog>` one of the catalog names in `crates/sharex-l10n/build.rs`
+and `<lang>` a language code of the original ShareX catalogs (`de`, `ja-JP`, `ar-YE`). They were converted once from the
+RESX catalogs under `legacy/`, which the build no longer reads: edit the YAML files, not the RESX ones. Each file holds
+one key, the catalog name, with the strings under it by their RESX name, every value in double quotes:
+
+```yaml
+history:
+  # Average rate under the total. {0} is a number such as 26 or 2.5.
+  StatsWindow_AboutADay: "about {0} a day"
+```
+
+To add a string, add it to the catalog's `en.yml` (a `# comment` above it tells translators what it is) and use it as
+`tr(m::YourKey)`. Prefer an existing translated key (`h::OutputBoxWindow_Close` for a Close button) over a new one. A
+string a language has not translated shows in English.
+
+To translate, by hand or with AI: give the catalog's `en.yml` and the language's file, and add or fix the missing keys
+in the language's file only, in `en.yml`'s order. Keep every `{0}`-style placeholder, the key names and the quotes. The
+build fails on a folder that is not a catalog name, a file other than `<lang>.yml`, a language `locales/main/` doesn't
+have, a key that `en.yml` doesn't have, or a translation whose placeholders differ from English.
 
 ## Keeping `target/` small
 

@@ -30,12 +30,31 @@ use crate::annotation_canvas::{self, DoubleClick, HoverOutline};
 use crate::annotation_layers::{AnnotationLayers, EffectTextures, LayerTarget, LayersFrame};
 use crate::scroll_bars::{Axis, Bar, Part, ScrollPress};
 const ZOOM_LEVELS: [f32; 9] = [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0];
+/// The zoom range Zoom to Fit keeps to (`MainViewModel.MinZoom`, `MaxZoom`).
+const FIT_MIN_ZOOM: f32 = 0.25;
+const FIT_MAX_ZOOM: f32 = 4.0;
 
-/// The zoom at which an image of `image_w` x `image_h` fits a window of `viewport_w` x `viewport_h` less the canvas
-/// margin, at most 100%: an image that fits is not magnified.
-fn fit_zoom(viewport_w: f32, viewport_h: f32, image_w: f32, image_h: f32) -> f32 {
-    let (w, h) = (viewport_w - 2.0 * CANVAS_MARGIN, viewport_h - 2.0 * CANVAS_MARGIN);
-    (w / image_w).min(h / image_h).min(1.0)
+/// The window's scale factor as the zoom divides it out: at least 0.01 (`MainViewModel.DpiScale`).
+fn dpi_scale(scale: f32) -> f32 {
+    if scale.is_finite() { scale.max(0.01) } else { 1.0 }
+}
+
+/// Window pixels per image pixel at `zoom` in a window of `scale` device pixels per window pixel: 100% shows one image
+/// pixel per device pixel at any display scale (`MainViewModel.EffectiveZoom => Zoom / _dpiScale`, #1776).
+fn effective_zoom(zoom: f32, scale: f32) -> f32 {
+    zoom / dpi_scale(scale)
+}
+
+/// What Zoom to Fit leaves free inside the canvas, in window pixels (`ZoomToFit`'s `margin`).
+const FIT_MARGIN: f32 = 24.0;
+
+/// The zoom at which content of `content_w` x `content_h` image pixels fits a canvas of `canvas_w` x `canvas_h` window
+/// pixels less [`FIT_MARGIN`], in a window of `scale` device pixels per window pixel, at most `max_zoom` and within
+/// 25% to 400% (`EditorZoomController.ZoomToFit`: the fit ratio times `DpiScale`). Zoom to Fit magnifies up to 400%;
+/// on open the most is 100%, so an image that fits is not magnified.
+fn fit_zoom(canvas_w: f32, canvas_h: f32, content_w: f32, content_h: f32, scale: f32, max_zoom: f32) -> f32 {
+    let (w, h) = ((canvas_w - FIT_MARGIN).max(1.0), (canvas_h - FIT_MARGIN).max(1.0));
+    ((w / content_w).min(h / content_h) * dpi_scale(scale)).min(max_zoom).clamp(FIT_MIN_ZOOM, FIT_MAX_ZOOM)
 }
 
 /// How the editor is hosted.
@@ -66,9 +85,10 @@ pub type ImageAction = std::rc::Rc<dyn Fn(image::RgbaImage, &mut App)>;
 /// Asks the host for a screenshot; it calls back with the image, or `None` when the capture was cancelled.
 pub type CaptureRequest = std::rc::Rc<dyn Fn(Box<dyn FnOnce(Option<image::RgbaImage>, &mut App)>, &mut App)>;
 
-/// `SaveImageRequested`: the host saves the image, to the editor's file or, without one, where it chooses, and
-/// returns where; `None` when nothing was saved.
-pub type SaveRequest = std::rc::Rc<dyn Fn(image::RgbaImage, Option<PathBuf>, &mut App) -> Option<PathBuf>>;
+/// `SaveImageRequested`: the host saves the image, to the editor's file or, without one, where it chooses, then calls
+/// back with where, or `None` when nothing was saved. It calls back later, never from inside the call, so it can encode
+/// and write off the UI thread.
+pub type SaveRequest = std::rc::Rc<dyn Fn(image::RgbaImage, Option<PathBuf>, Box<dyn FnOnce(Option<PathBuf>, &mut App)>, &mut App)>;
 
 /// `SaveImageAsRequested`: the host asks where to save (its own dialog) and saves there, then calls back with the
 /// path, or `None` when the dialog was cancelled or the save failed.
@@ -158,7 +178,11 @@ pub struct EditorView {
     pub task: Option<TaskCallback>,
     renderer: Renderer,
     pub(crate) focus: FocusHandle,
+    /// The zoom as the picker shows it: 100% is one image pixel per device pixel ([`EditorView::effective_zoom`]).
     pub(crate) zoom: f32,
+    /// The window's scale factor as last read (`DpiScale`): each frame reads it again, so a move to a monitor of
+    /// another scale follows.
+    dpi_scale: f32,
     /// "Zoom to fit on open" is on and the image just opened has not been fitted yet: the first frame with a canvas
     /// size does it (`QueueZoomToFitOnOpenIfNeeded`).
     zoom_to_fit_pending: bool,
@@ -199,6 +223,8 @@ pub struct EditorView {
     bg_layout: Option<sharex_render::background::Layout>,
     /// The edit count when the image was opened or last saved, for the exit confirmation.
     saved_edits: u64,
+    /// The host is saving: another Save waits for it instead of writing the same file at the same time.
+    saving: bool,
     /// The window may close without asking again.
     close_confirmed: bool,
     /// The text box over a text annotation being edited.
@@ -208,6 +234,29 @@ pub struct EditorView {
     /// A held press on a scroll bar.
     scroll_press: Option<ScrollPress>,
     scroll_press_id: u64,
+    /// The window's state as `SaveWindowState` keeps it ([`EditorView::watch_window_state`]).
+    window_state: WindowStateTracking,
+    /// The bottom toolbar's bounds in the view, measured each frame, for `TryAutoSize`.
+    bottom_toolbar_bounds: std::rc::Rc<std::cell::Cell<Option<Bounds<Pixels>>>>,
+}
+
+/// The frames `QueueAutoSize` tries on before it sizes the window anyway: the reference retries 10 times while the
+/// editor can't be measured, and this also waits for the system to show the window maximized (a few frames on Windows).
+const AUTO_SIZE_TRIES: u32 = 120;
+
+/// What the editor window keeps of its own state while it is open (`SaveNormalWindowSize`, `QueueAutoSize`).
+#[derive(Default)]
+struct WindowStateTracking {
+    /// The last normal placement seen: the frame's position and the client size (`SaveNormalWindowSize`).
+    normal: Option<((i32, i32), (f32, f32))>,
+    /// Where only sampling the window gives its normal placement and maximized state (X11).
+    sampled: sharex_ui::window_place::TrackedPlacement,
+    /// The window sizes itself to the image once it shows one (`AutoSizeWindow`, `_autoSizePending`).
+    auto_size_pending: bool,
+    /// The active tool as last seen, so a change of it is remembered once (`OnActiveToolChanged`).
+    tool: EditorTool,
+    /// The window has been seen shown maximized, as it opens (`Opened`), so a later size is kept.
+    shown: bool,
 }
 
 /// A toast above the bottom toolbar (`EditorNotificationHost`).
@@ -274,6 +323,9 @@ impl EditorView {
         // Where the wallpaper lookup is slow (Linux), start it now so it is ready when picked (`MainViewModel`).
         sharex_capture::prewarm_desktop_wallpaper();
         let zoom_to_fit_pending = editor.options.zoom_to_fit_on_open;
+        // The editor starts on the last used annotation tool (`GetInitialAnnotationTool`).
+        editor.tool = crate::window_state::initial_tool(&editor.options);
+        let (auto_size_pending, tool) = (editor.options.auto_size_window, editor.tool);
         Self {
             toolbar_layout,
             editor,
@@ -283,6 +335,7 @@ impl EditorView {
             renderer: Renderer::new(),
             focus: cx.focus_handle(),
             zoom: 1.0,
+            dpi_scale: 1.0,
             zoom_to_fit_pending,
             scroll: Point::default(),
             tiles: Vec::new(),
@@ -314,10 +367,13 @@ impl EditorView {
             anim: PanelTransitions::default(),
             bg_layout: None,
             saved_edits: 0,
+            saving: false,
             close_confirmed: false,
             scroll_hover: None,
             scroll_press: None,
             scroll_press_id: 0,
+            window_state: WindowStateTracking { auto_size_pending, tool, ..Default::default() },
+            bottom_toolbar_bounds: Default::default(),
         }
     }
 
@@ -343,38 +399,51 @@ impl EditorView {
         self.framed(flat)
     }
 
-    fn content_size(&self) -> (f32, f32) {
-        // With the Background panel open the content is the whole frame.
-        let (w, h) = match &self.bg_layout {
+    /// The shown content in image pixels, before the zoom (`PreviewFrame.Bounds`): with the Background panel open the
+    /// content is the whole frame.
+    fn content_image_size(&self) -> (f32, f32) {
+        match &self.bg_layout {
             Some(l) => (l.width as f32, l.height as f32),
             None => (self.editor.document.width() as f32, self.editor.document.height() as f32),
-        };
-        (w * self.zoom + 2.0 * self.room.0, h * self.zoom + 2.0 * self.room.1)
+        }
+    }
+
+    /// The zoomed content and the room around it, in window pixels.
+    fn content_size(&self) -> (f32, f32) {
+        let (w, h) = self.content_image_size();
+        let z = self.effective_zoom();
+        (w * z + 2.0 * self.room.0, h * z + 2.0 * self.room.1)
+    }
+
+    /// Window pixels per image pixel: the zoom with the window's scale factor divided out (`EffectiveZoom`).
+    pub(crate) fn effective_zoom(&self) -> f32 {
+        effective_zoom(self.zoom, self.dpi_scale)
+    }
+
+    /// Reads the window's scale factor again (`UpdateDpiScaleFromTopLevel`, every layout pass): after a move to a
+    /// monitor of another scale the image keeps one image pixel per device pixel at 100%, and the scroll offset moves
+    /// with the content so the same part of the image stays in view.
+    fn sync_dpi_scale(&mut self, window: &Window) {
+        let scale = dpi_scale(window.scale_factor());
+        if (scale - self.dpi_scale).abs() <= 0.0001 {
+            return;
+        }
+        let ratio = self.dpi_scale / scale;
+        self.dpi_scale = scale;
+        self.scroll = Point { x: self.scroll.x * ratio, y: self.scroll.y * ratio };
+        self.layer_dirty = true;
     }
 
     fn layout(&mut self, window: &Window) -> Placement {
-        let viewport = window.viewport_size();
-        // The Background panel takes the left side.
-        // Their width moves with their open and close transitions.
-        let left = crate::background_panel::PANEL_WIDTH * self.anim.background.value(crate::transition::SIDEBAR_MOVE);
-        // The effect panel takes the right side.
-        let right = crate::effects_panel::SIDEBAR_WIDTH * self.anim.effect_panel.value(crate::transition::SIDEBAR_MOVE);
-        let host = Bounds::new(
-            point(px(CANVAS_MARGIN + left), px(CANVAS_MARGIN)),
-            size(viewport.width - px(2.0 * CANVAS_MARGIN + left + right), viewport.height - px(2.0 * CANVAS_MARGIN)),
-        );
+        let host = self.canvas_host(window);
         self.bg_layout = self.background_layout();
-        let image_origin = self.bg_layout.map_or((0.0, 0.0), |l| (l.image_origin.0 * self.zoom, l.image_origin.1 * self.zoom));
+        let zoom = self.effective_zoom();
+        let image_origin = self.bg_layout.map_or((0.0, 0.0), |l| (l.image_origin.0 * zoom, l.image_origin.1 * zoom));
         let (cw, ch) = self.content_size();
         let (hw, hh) = (f32::from(host.size.width), f32::from(host.size.height));
         let scale = window.scale_factor();
         // Avalonia's layout rounding (`Math.Round`) takes a half to the even pixel.
-        let snap = |v: f32| {
-            let d = v * scale;
-            let r = d.round();
-            let r = if (d - d.trunc()).abs() == 0.5 && r % 2.0 != 0.0 { r - d.signum() } else { r };
-            r / scale
-        };
+        let snap = |v: f32| (v * scale).round_ties_even() / scale;
         let place = |content: f32, available: f32, scroll: &mut f32| -> f32 {
             if content <= available {
                 *scroll = 0.0;
@@ -386,7 +455,7 @@ impl EditorView {
         };
         let x = place(cw, hw, &mut self.scroll.x);
         let y = place(ch, hh, &mut self.scroll.y);
-        let placement = Placement { host, origin: point(host.origin.x + px(x + self.room.0 + image_origin.0), host.origin.y + px(y + self.room.1 + image_origin.1)), zoom: self.zoom };
+        let placement = Placement { host, origin: point(host.origin.x + px(x + self.room.0 + image_origin.0), host.origin.y + px(y + self.room.1 + image_origin.1)), zoom };
         self.placement = placement;
         placement
     }
@@ -400,19 +469,39 @@ impl EditorView {
         let anchor = anchor.unwrap_or_else(|| pl.host.center());
         let image_point = pl.to_image(anchor);
         self.zoom = zoom;
-        // Keep the image point under the anchor.
+        // Keep the image point under the anchor, in window pixels (`AdjustZoomToAnchor`).
+        let z = self.effective_zoom();
         let ax = f32::from(anchor.x - pl.host.origin.x);
         let ay = f32::from(anchor.y - pl.host.origin.y);
         let io = self.bg_layout.map_or((0.0, 0.0), |l| l.image_origin);
-        self.scroll = Point { x: (image_point.x + io.0) * zoom + self.room.0 - ax, y: (image_point.y + io.1) * zoom + self.room.1 - ay };
+        self.scroll = Point { x: (image_point.x + io.0) * z + self.room.0 - ax, y: (image_point.y + io.1) * z + self.room.1 - ay };
         self.layer_dirty = true;
         cx.notify();
     }
 
-    pub fn zoom_to_fit(&mut self, window: &Window, cx: &mut Context<Self>) {
+    /// The canvas's viewport in the window (`CanvasScrollViewer`): the window less the canvas margin and the side panels,
+    /// whose width moves with their open and close transitions.
+    fn canvas_host(&self, window: &Window) -> Bounds<Pixels> {
         let viewport = window.viewport_size();
-        let (iw, ih) = (self.editor.document.width() as f32, self.editor.document.height() as f32);
-        self.zoom = fit_zoom(f32::from(viewport.width), f32::from(viewport.height), iw, ih);
+        // The Background panel takes the left side, the effect panel the right.
+        let left = crate::background_panel::PANEL_WIDTH * self.anim.background.value(crate::transition::SIDEBAR_MOVE);
+        let right = crate::effects_panel::SIDEBAR_WIDTH * self.anim.effect_panel.value(crate::transition::SIDEBAR_MOVE);
+        Bounds::new(
+            point(px(CANVAS_MARGIN + left), px(CANVAS_MARGIN)),
+            size(viewport.width - px(2.0 * CANVAS_MARGIN + left + right), viewport.height - px(2.0 * CANVAS_MARGIN)),
+        )
+    }
+
+    /// The zoom that fits the shown content (the frame, with the Background panel open) in the canvas.
+    fn fitting_zoom(&self, window: &Window, max_zoom: f32) -> f32 {
+        let host = self.canvas_host(window).size;
+        let (cw, ch) = self.content_image_size();
+        fit_zoom(f32::from(host.width), f32::from(host.height), cw, ch, self.dpi_scale, max_zoom)
+    }
+
+    pub fn zoom_to_fit(&mut self, window: &Window, cx: &mut Context<Self>) {
+        self.sync_dpi_scale(window);
+        self.zoom = self.fitting_zoom(window, FIT_MAX_ZOOM);
         self.layer_dirty = true;
         cx.notify();
     }
@@ -423,15 +512,13 @@ impl EditorView {
         if !self.zoom_to_fit_pending {
             return;
         }
-        let viewport = window.viewport_size();
-        let (w, h) = (f32::from(viewport.width) - 2.0 * CANVAS_MARGIN, f32::from(viewport.height) - 2.0 * CANVAS_MARGIN);
+        let host = self.canvas_host(window).size;
         // The window has no size yet: the next frame tries again.
-        if w <= 0.0 || h <= 0.0 {
+        if host.width <= px(0.0) || host.height <= px(0.0) {
             return;
         }
         self.zoom_to_fit_pending = false;
-        let (iw, ih) = (self.editor.document.width() as f32, self.editor.document.height() as f32);
-        let zoom = fit_zoom(f32::from(viewport.width), f32::from(viewport.height), iw, ih);
+        let zoom = self.fitting_zoom(window, 1.0);
         if zoom < self.zoom {
             self.zoom = zoom;
             self.layer_dirty = true;
@@ -1222,27 +1309,43 @@ impl EditorView {
         // After a Save or Save as the user asked for (not the exit confirmation's, `close`), the editor closes with Auto
         // close editor on task, whether or not anything was saved (`CloseAfterTaskActionIfEnabled`).
         if !save_as && let Some(save) = self.config.services.save.clone() {
-            let saved = save(self.exported(), self.file_path.clone(), cx);
-            let was_saved = saved.is_some();
-            if let Some(path) = saved {
-                self.saved_to(path, window, cx);
+            if self.saving {
+                return;
             }
-            match close {
-                true if was_saved => self.close_now(window, cx),
-                true => {}
-                false => self.close_after_task_action(window, cx),
-            }
+            self.saving = true;
+            // The edits made while it saves are still unsaved.
+            let edits = self.editor.edit_count();
+            let this = cx.entity().downgrade();
+            let handle = window.window_handle();
+            let done = Box::new(move |saved: Option<PathBuf>, cx: &mut App| {
+                let _ = handle.update(cx, |_, window, cx| {
+                    this.update(cx, |v, cx| {
+                        v.saving = false;
+                        let was_saved = saved.is_some();
+                        if let Some(path) = saved {
+                            v.saved_to(path, edits, window, cx);
+                        }
+                        match close {
+                            true if was_saved => v.close_now(window, cx),
+                            true => {}
+                            false => v.close_after_task_action(window, cx),
+                        }
+                    })
+                });
+            });
+            save(self.exported(), self.file_path.clone(), done, cx);
             return;
         }
         // `HasHostSaveAsHandler`: the host asks where, in its own save dialog.
         if save_as && let Some(save_as) = self.config.services.save_as.clone() {
+            let edits = self.editor.edit_count();
             let this = cx.entity().downgrade();
             let handle = window.window_handle();
             let done = Box::new(move |path: Option<PathBuf>, cx: &mut App| {
                 let _ = handle.update(cx, |_, window, cx| {
                     this.update(cx, |v, cx| {
                         if let Some(path) = path {
-                            v.saved_to(path, window, cx);
+                            v.saved_to(path, edits, window, cx);
                         }
                         v.close_after_task_action(window, cx);
                     })
@@ -1293,10 +1396,11 @@ impl EditorView {
         }
     }
 
-    /// The host saved the image to `path`: it is the editor's file now, with nothing left unsaved
-    /// (`vm.ImageFilePath = savedPath; vm.IsDirty = false`), and `ShowSaveNotification` says where.
-    fn saved_to(&mut self, path: PathBuf, window: &mut Window, cx: &mut Context<Self>) {
-        self.saved_edits = self.editor.edit_count();
+    /// The host saved the image, as it was at edit count `edits`, to `path`: it is the editor's file now, with nothing
+    /// left unsaved but later edits (`vm.ImageFilePath = savedPath; vm.IsDirty = false`), and `ShowSaveNotification`
+    /// says where.
+    fn saved_to(&mut self, path: PathBuf, edits: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.saved_edits = edits;
         self.saved_notification(&path, cx);
         self.file_path = Some(path);
         window.set_window_title(&self.title());
@@ -1357,7 +1461,7 @@ impl EditorView {
     /// Whether the window may close now (its close button); otherwise the exit confirmation opens.
     pub fn should_close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         if self.close_confirmed || !self.editor.options.show_exit_confirmation || !self.is_dirty() {
-            self.hand_back_options(cx);
+            self.hand_back_options(window, cx);
             return true;
         }
         if self.modal.is_none() {
@@ -1369,7 +1473,7 @@ impl EditorView {
     /// Closes the window without asking; a task editor cancels its task.
     pub(crate) fn close_now(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.close_confirmed = true;
-        self.hand_back_options(cx);
+        self.hand_back_options(window, cx);
         self.modal = None;
         if self.task.is_some() {
             self.finish_task(false, window, cx);
@@ -1412,6 +1516,8 @@ impl EditorView {
         self.scroll = Point::default();
         self.layer_dirty = true;
         window.set_window_title(&self.title());
+        // A window still waiting to size itself does it for the image it now shows (`HasPreviewImage` -> `QueueAutoSize`).
+        self.queue_auto_size(AUTO_SIZE_TRIES, window, cx);
         cx.notify();
     }
 
@@ -1738,7 +1844,6 @@ impl EditorView {
                         .border_color(hsla(p.border))
                         .rounded(px(4.0))
                         .p(px(8.0))
-                        .shadow(toolbar::popup_shadow())
                         .child(list),
                     )
                     // `popup-surface zoom-upward`: fades in while it rises 8px over 0.18 s.
@@ -1791,6 +1896,11 @@ impl ToolbarHost for EditorView {
     }
 
     fn apply(&mut self, changes: Changes, window: &mut Window, cx: &mut Context<Self>) {
+        // `OnActiveToolChanged` -> `RememberAnnotationToolIfEligible`: a tool change comes through here.
+        if self.editor.tool != self.window_state.tool {
+            self.window_state.tool = self.editor.tool;
+            crate::window_state::remember_tool(&mut self.editor.options, self.editor.tool);
+        }
         // The image changed from somewhere else (undo, a new image): the canvas size tool closes.
         if changes.image && self.canvas_resize.is_some() {
             self.cancel_canvas_size(window, cx);
@@ -1981,6 +2091,7 @@ impl Render for EditorView {
         if self.anim.background.animating() || self.anim.effect_panel.animating() || self.anim.browser.animating() || self.anim.toolbars.animating() {
             window.request_animation_frame();
         }
+        self.sync_dpi_scale(window);
         self.apply_pending_zoom_to_fit(window);
         let pl = self.layout(window);
         self.ensure_tiles();
@@ -2051,6 +2162,7 @@ impl Render for EditorView {
         let main = toolbar::main_toolbar(self, Some(handle), self.config.show_file_menu, window, cx);
         let drawn = self.top_toolbar.clamped(window.viewport_size());
         let measured = self.top_toolbar.bounds.clone();
+        let bottom_measured = self.bottom_toolbar_bounds.clone();
         let viewport = window.viewport_size();
         let bottom = self.config.show_bottom_toolbar.then(|| self.bottom_toolbar(viewport, cx));
 
@@ -2080,7 +2192,16 @@ impl Render for EditorView {
                 // The bottom toolbar comes first, so a top toolbar dragged down over it is drawn, hovered and clicked on
                 // top (`TopToolbarHost`'s `ZIndex="1"`). Their popups are deferred, so this order leaves them alone.
                 d.children(bottom.map(|b| {
-                    div().absolute().bottom(px(-toolbar_slide)).left_0().right(px(-1.0)).flex().justify_center().opacity(toolbars_shown).child(b)
+                    div()
+                        .absolute()
+                        .bottom(px(-toolbar_slide))
+                        .left_0()
+                        .right(px(-1.0))
+                        .flex()
+                        .justify_center()
+                        .opacity(toolbars_shown)
+                        .on_children_prepainted(move |children, _, _| bottom_measured.set(children.first().copied()))
+                        .child(b)
                 }))
                 .child(
                     // One pixel wider than the window: GPUI rounds a centered half-pixel position down where
@@ -2106,7 +2227,7 @@ impl Render for EditorView {
                 )
             })
             .children(self.effect_browser(&p, window, cx))
-            .children(self.notification_element(&p, cx))
+            .children(self.notification_element(&p, window.scale_factor(), cx))
             .children(self.context_menu_element(cx))
             .children(self.modal_element(cx))
     }
@@ -2129,8 +2250,9 @@ impl EditorView {
         let Some(id) = self.editor.selected().map(|a| a.id) else { return };
         let (changes, left, top) = self.editor.auto_expand_to_fit(&[id]);
         if changes.image {
-            self.scroll.x += left as f32 * self.zoom;
-            self.scroll.y += top as f32 * self.zoom;
+            let z = self.effective_zoom();
+            self.scroll.x += left as f32 * z;
+            self.scroll.y += top as f32 * z;
             self.apply(changes, window, cx);
         }
     }
@@ -2231,7 +2353,7 @@ impl EditorView {
 impl EditorView {
     /// Ends a task-mode session: Continue runs the remaining tasks with the edited image, Cancel stops them.
     pub fn finish_task(&mut self, continue_task: bool, window: &mut Window, cx: &mut Context<Self>) {
-        self.hand_back_options(cx);
+        self.hand_back_options(window, cx);
         if let Some(done) = self.task.take() {
             let image = continue_task.then(|| self.exported());
             window.remove_window();
@@ -2252,7 +2374,7 @@ impl EditorView {
             self.finish_task(true, window, cx);
         } else if let Some(run) = self.config.run_tasks.clone() {
             self.close_confirmed = true;
-            self.hand_back_options(cx);
+            self.hand_back_options(window, cx);
             let image = self.exported();
             window.remove_window();
             cx.defer(move |cx| run(image, cx));
@@ -2429,9 +2551,115 @@ fn crop_cursor(h: CropHandle) -> CursorStyle {
 }
 
 impl EditorView {
+    /// Follows the window's state once it has opened, `opened_maximized` or not: its normal placement on each move and
+    /// resize (`OnWindowResized` -> `SaveNormalWindowSize`), and with `AutoSizeWindow` on, its size to the image
+    /// (`Opened` -> `QueueAutoSize`).
+    pub fn watch_window_state(view: &Entity<Self>, opened_maximized: bool, window: &mut Window, cx: &mut App) {
+        view.update(cx, |v, cx| {
+            v.window_state.sampled = sharex_ui::window_place::TrackedPlacement::opening(opened_maximized);
+            // A window opening maximized isn't sampled as it opens: the window manager may have maximized it before
+            // that is read (X11).
+            if !opened_maximized {
+                v.sample_window(window);
+            }
+            // Each on the next frame, as a maximize can move the window before its state says so (X11).
+            cx.observe_window_bounds(window, |_, window, cx| cx.on_next_frame(window, |v: &mut Self, window, _| v.sample_window(window))).detach();
+            if v.window_state.auto_size_pending {
+                v.queue_auto_size(AUTO_SIZE_TRIES, window, cx);
+            }
+        });
+    }
+
+    /// `SaveNormalWindowSize`: the window's position and client size while it is normal, when it remembers its state.
+    fn sample_window(&mut self, window: &Window) {
+        use sharex_ui::window_place as wp;
+        if !self.editor.options.remember_window_state || self.window_state.sampled.sample(window) {
+            return;
+        }
+        if wp::is_maximized(window) || window.is_fullscreen() || sharex_ui::native::is_minimized(window) {
+            return;
+        }
+        let gpui::WindowBounds::Windowed(bounds) = wp::saved_window_bounds(window) else { return };
+        let origin = (f32::from(bounds.origin.x).round() as i32, f32::from(bounds.origin.y).round() as i32);
+        let position = wp::remembered_frame_position(window).unwrap_or(origin);
+        self.window_state.normal = Some((position, (f32::from(bounds.size.width), f32::from(bounds.size.height))));
+    }
+
+    /// `SaveWindowState`, as the window closes: its last normal placement and whether it is maximized.
+    fn save_window_state(&mut self, window: &Window) {
+        if !self.editor.options.remember_window_state {
+            return;
+        }
+        self.sample_window(window);
+        let (normal, maximized) = if self.window_state.sampled.sample(window) {
+            // X11: the frame's position and the last normal placement seen, as GPUI has no restore rectangle there.
+            let (normal, maximized) = self.window_state.sampled.to_save();
+            (normal.map(|(p, (w, h))| (p, (w as f32, h as f32))), maximized)
+        } else {
+            (self.window_state.normal, sharex_ui::window_place::is_maximized(window))
+        };
+        crate::window_state::save_window_state(&mut self.editor.options, normal, maximized);
+    }
+
+    /// Whether the window is shown maximized, as it opens with `AutoSizeWindow`: as the system has it where that is
+    /// known (Windows), else as GPUI says.
+    fn shown_maximized(window: &Window) -> bool {
+        sharex_ui::native::shown_maximized(window).unwrap_or_else(|| sharex_ui::window_place::is_maximized(window))
+    }
+
+    /// `QueueAutoSize`: tries to size the window to the image on the next frames, `retries` more times while it can't
+    /// be measured yet.
+    fn queue_auto_size(&mut self, retries: u32, window: &mut Window, cx: &mut Context<Self>) {
+        // Under the start screen there is no image yet; loading one closes it and queues this again.
+        if !self.window_state.auto_size_pending || matches!(self.modal, Some(Modal::StartScreen(_))) {
+            return;
+        }
+        cx.on_next_frame(window, move |v: &mut Self, window, cx| {
+            if !v.try_auto_size(retries == 0, window, cx) && retries > 0 {
+                v.queue_auto_size(retries - 1, window, cx);
+            }
+        });
+        cx.notify();
+    }
+
+    /// `TryAutoSize`: once the editor shows an image (no start screen) and its toolbars are laid out, the window takes
+    /// the size of the image with the toolbars above and below it, or is maximized when that doesn't fit its screen.
+    /// The window opens maximized, and is sized once it is (`Opened`): GPUI shows it maximized after its first frames,
+    /// which would undo a size given before that; the last try goes ahead anyway. Returns whether there is nothing left
+    /// to do.
+    fn try_auto_size(&mut self, last_try: bool, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        if !self.window_state.auto_size_pending || matches!(self.modal, Some(Modal::StartScreen(_))) {
+            return !self.window_state.auto_size_pending;
+        }
+        let viewport = window.viewport_size();
+        let host = self.placement.host;
+        let Some(top) = self.top_toolbar.bounds.get() else { return false };
+        // The canvas and the toolbars were laid out at this viewport (the last frame may predate a resize).
+        let laid_out = (f32::from(host.size.height) + 2.0 * CANVAS_MARGIN - f32::from(viewport.height)).abs() < 0.5;
+        self.window_state.shown = self.window_state.shown || Self::shown_maximized(window);
+        if host.size.width <= px(0.0) || viewport.width <= px(0.0) || !(last_try || (laid_out && self.window_state.shown)) {
+            return false;
+        }
+        self.window_state.auto_size_pending = false;
+        // The toolbars float over the canvas: the widest one, and the most one reaches in from its edge.
+        let bottom = self.bottom_toolbar_bounds.get();
+        let toolbar_width = f32::from(top.size.width).max(bottom.map_or(0.0, |b| f32::from(b.size.width)));
+        let toolbar_height = f32::from(top.bottom()).max(bottom.map_or(0.0, |b| f32::from(viewport.height - b.origin.y)));
+        let size = crate::window_state::auto_size(crate::window_state::AutoSizeInput {
+            // In image pixels, whatever the zoom: `auto_size` divides the scale out, as the reference does.
+            image: self.content_image_size(),
+            toolbar: (toolbar_width, toolbar_height),
+            chrome: (f32::from(viewport.width - host.size.width), f32::from(viewport.height - host.size.height)),
+            scale: window.scale_factor(),
+        });
+        sharex_ui::window_place::auto_size_window(window, gpui::size(px(size.0), px(size.1)), cx);
+        true
+    }
+
     /// Gives the options to the host (`EditorConfig::on_options`), once, when the editor closes.
-    pub(crate) fn hand_back_options(&mut self, cx: &mut App) {
+    pub(crate) fn hand_back_options(&mut self, window: &Window, cx: &mut App) {
         if let Some(f) = self.config.on_options.take() {
+            self.save_window_state(window);
             f(&self.editor.options, cx);
         }
     }
@@ -2768,9 +2996,9 @@ mod tests {
         };
         view.update(cx, |v, _| {
             // The host's save fails, so the editor stays open after Yes.
-            v.config.services.save = Some(std::rc::Rc::new(move |_, _, _| {
+            v.config.services.save = Some(std::rc::Rc::new(move |_, _, done, cx| {
                 counted.set(counted.get() + 1);
-                None
+                cx.defer(move |cx| done(None, cx));
             }));
         });
         open_prompt(cx);
@@ -2909,12 +3137,14 @@ mod tests {
     fn a_large_image_opens_zoomed_to_fit_when_the_option_is_on(cx: &mut gpui::TestAppContext) {
         let (view, cx) = editor_of(3840, 2160, true, cx);
         draw_frame(cx);
-        let viewport = cx.update(|window, _| window.viewport_size());
-        let expected = ((f32::from(viewport.width) - 16.0) / 3840.0).min((f32::from(viewport.height) - 16.0) / 2160.0);
+        let (viewport, scale) = cx.update(|window, _| (window.viewport_size(), window.scale_factor()));
+        // The canvas less its 8px margins and the 24px fit margin; the fit ratio in window pixels times the scale, as
+        // the zoom counts device pixels (#1776).
+        let expected = ((f32::from(viewport.width) - 40.0) / 3840.0).min((f32::from(viewport.height) - 40.0) / 2160.0) * scale;
         assert!(expected < 1.0);
         assert_eq!(zoom_of(&view, cx), expected);
         // The image fits the canvas, and the layers are drawn for that zoom.
-        view.update(cx, |v, _| assert!(v.placement.zoom == expected));
+        view.update(cx, |v, _| assert_eq!(v.placement.zoom, effective_zoom(expected, scale)));
     }
 
     #[gpui::test]
@@ -2941,16 +3171,94 @@ mod tests {
         // A new image replaces it (File > Open): it is fitted too, as C# does when the annotations are cleared.
         view.update_in(cx, |v, window, cx| v.load(image::RgbaImage::from_pixel(4000, 3000, image::Rgba([0, 0, 0, 255])), None, window, cx));
         draw_frame(cx);
-        let viewport = cx.update(|window, _| window.viewport_size());
-        let expected = ((f32::from(viewport.width) - 16.0) / 4000.0).min((f32::from(viewport.height) - 16.0) / 3000.0);
+        let (viewport, scale) = cx.update(|window, _| (window.viewport_size(), window.scale_factor()));
+        let expected = ((f32::from(viewport.width) - 40.0) / 4000.0).min((f32::from(viewport.height) - 40.0) / 3000.0) * scale;
         assert_eq!(zoom_of(&view, cx), expected);
     }
 
+    fn close(a: f32, b: f32) -> bool {
+        (a - b).abs() < 1e-3
+    }
+
+    /// 100% zoom shows one image pixel per device pixel at any display scale (`EffectiveZoom => Zoom / _dpiScale`,
+    /// #1776): a 900 pixel wide image is 900 device pixels wide at 100%, 1800 at 200%.
     #[test]
-    fn the_fit_zoom_is_the_smaller_ratio_and_never_magnifies() {
-        assert_eq!(fit_zoom(1016.0, 768.0, 1000.0, 1000.0), 752.0 / 1000.0);
-        assert_eq!(fit_zoom(1016.0, 768.0, 2000.0, 100.0), 1000.0 / 2000.0);
-        assert_eq!(fit_zoom(1016.0, 768.0, 400.0, 300.0), 1.0);
+    fn the_zoom_counts_device_pixels_at_every_scale() {
+        for (scale, window_px) in [(1.0, 900.0), (1.25, 720.0), (1.5, 600.0), (2.0, 450.0)] {
+            let z = effective_zoom(1.0, scale);
+            assert!(close(900.0 * z, window_px), "{scale}: {} window pixels", 900.0 * z);
+            assert!(close(900.0 * z * scale, 900.0), "{scale}: {} device pixels", 900.0 * z * scale);
+            assert!(close(900.0 * effective_zoom(2.0, scale) * scale, 1800.0), "{scale} at 200%");
+            assert!(close(900.0 * effective_zoom(0.5, scale) * scale, 450.0), "{scale} at 50%");
+        }
+        // A scale the window can't report counts as 1, and the smallest is 0.01 (`DpiScale`'s `Math.Max(0.01, …)`).
+        assert_eq!(effective_zoom(1.0, f32::NAN), 1.0);
+        assert!(close(effective_zoom(1.0, 0.0), 100.0));
+    }
+
+    /// Zoom to Fit fits the image in device pixels: the fit ratio in window pixels times the scale, at most 400% (the
+    /// picker's Zoom to Fit) or 100% (on open), at least 25% (`EditorZoomController.ZoomToFit`).
+    #[test]
+    fn the_fit_zoom_counts_device_pixels() {
+        // A 1024x776 canvas less the 24px fit margin: 1000x752 window pixels.
+        for scale in [1.0, 1.25, 1.5, 2.0] {
+            let fit = fit_zoom(1024.0, 776.0, 1000.0, 1000.0, scale, FIT_MAX_ZOOM);
+            assert!(close(fit, 0.752 * scale), "{scale}: {fit}");
+            // The fitted image is as tall as the canvas, in window and in device pixels.
+            assert!(close(1000.0 * effective_zoom(fit, scale), 752.0), "{scale}");
+            assert!(close(1000.0 * effective_zoom(fit, scale) * scale, 752.0 * scale), "{scale}");
+            assert!(close(fit_zoom(1024.0, 776.0, 2000.0, 100.0, scale, FIT_MAX_ZOOM), 0.5 * scale), "{scale}: the smaller ratio");
+        }
+        // Zoom to Fit magnifies a small image, up to 400%; on open an image that fits stays at 100%.
+        assert_eq!(fit_zoom(1024.0, 776.0, 400.0, 300.0, 1.0, FIT_MAX_ZOOM), 2.5);
+        assert_eq!(fit_zoom(1024.0, 776.0, 400.0, 300.0, 1.0, 1.0), 1.0);
+        assert_eq!(fit_zoom(1024.0, 776.0, 100.0, 100.0, 1.5, FIT_MAX_ZOOM), 4.0);
+        // At 150% a 1000 pixel image fits 1128 device pixels: 112.8% from the picker, 100% on open.
+        assert!(close(fit_zoom(1024.0, 776.0, 1000.0, 1000.0, 1.5, FIT_MAX_ZOOM), 1.128));
+        assert_eq!(fit_zoom(1024.0, 776.0, 1000.0, 1000.0, 1.5, 1.0), 1.0);
+        // A huge image stops at 25%.
+        assert_eq!(fit_zoom(1024.0, 776.0, 20000.0, 20000.0, 1.25, FIT_MAX_ZOOM), 0.25);
+    }
+
+    /// The canvas follows the window's scale: after a move to a 125% or 150% monitor the image is still one image pixel
+    /// per device pixel at 100%, and the zoom the picker shows stays (`UpdateDpiScaleFromTopLevel`).
+    #[gpui::test]
+    fn a_move_to_another_scale_keeps_one_image_pixel_per_device_pixel(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor_of(300, 200, false, cx);
+        for scale in [1.25, 1.5, 1.0, 2.0] {
+            cx.simulate_scale_factor_change(scale);
+            draw_frame(cx);
+            assert_eq!(cx.update(|window, _| window.scale_factor()), scale);
+            assert_eq!(zoom_of(&view, cx), 1.0);
+            view.update(cx, |v, _| {
+                let pl = v.placement;
+                let width = f32::from(pl.to_window(sharex_annotate::Point::new(300.0, 0.0)).x - pl.origin.x);
+                assert!(close(width * scale, 300.0), "{scale}: {} device pixels", width * scale);
+                // The image's corner is on a device pixel, so it is drawn without blending.
+                let x = f32::from(pl.origin.x) * scale;
+                assert!(close(x, x.round()), "{scale}: the image starts at device x {x}");
+            });
+        }
+    }
+
+    /// Ctrl + wheel and the zoom steps keep the image point under the pointer at 125% and 150%, and step through the
+    /// picker's levels in its units (`EditorZoomController`'s anchor maths).
+    #[gpui::test]
+    fn zooming_at_the_pointer_keeps_its_image_point_at_a_scaled_display(cx: &mut gpui::TestAppContext) {
+        let (view, cx) = editor_of(4000, 3000, false, cx);
+        for scale in [1.25, 1.5] {
+            cx.simulate_scale_factor_change(scale);
+            view.update(cx, |v, cx| v.set_zoom(1.0, None, cx));
+            draw_frame(cx);
+            let anchor = view.update(cx, |v, _| v.placement.host.center() + point(px(-120.0), px(80.0)));
+            let before = view.update(cx, |v, _| v.placement.to_image(anchor));
+            view.update(cx, |v, cx| v.step_zoom(true, Some(anchor), cx));
+            draw_frame(cx);
+            assert_eq!(zoom_of(&view, cx), 1.25, "{scale}: one step up from 100%");
+            let after = view.update(cx, |v, _| v.placement.to_image(anchor));
+            assert!((before.x - after.x).abs() < 1.0 && (before.y - after.y).abs() < 1.0, "{scale}: {before:?} -> {after:?}");
+            view.update(cx, |v, _| assert!(close(v.placement.zoom, 1.25 / scale), "{scale}: {}", v.placement.zoom));
+        }
     }
 
     /// The gestures of the entries of a menu, as written.

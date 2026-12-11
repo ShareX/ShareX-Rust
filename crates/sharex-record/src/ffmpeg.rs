@@ -18,7 +18,7 @@ use std::ffi::OsStr;
 use std::io::{BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, ChildStdin, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -278,13 +278,17 @@ fn probe_input_thread_queue_size(ffmpeg_path: &Path, timeout: Duration) -> Optio
         .spawn()
         .ok()?;
     let deadline = Instant::now() + timeout;
-    while child.try_wait().ok()?.is_none() {
-        if Instant::now() >= deadline {
-            let _ = child.kill();
-            let _ = child.wait();
-            return None;
+    // Killed and reaped on a timeout, or when its state can't be read, so no probe is left running.
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) if Instant::now() < deadline => thread::sleep(Duration::from_millis(10)),
+            _ => {
+                let _ = child.kill();
+                let _ = child.wait();
+                return None;
+            }
         }
-        thread::sleep(Duration::from_millis(10));
     }
     let mut stderr = String::new();
     child.stderr.take()?.read_to_string(&mut stderr).ok()?;
@@ -412,6 +416,15 @@ fn strip_ffmpeg_log_prefix<'a>(line: &'a str, prefixes: &[&str]) -> Option<&'a s
     } else {
         None
     }
+}
+
+/// The AVFoundation input name of screen `monitor_index` (`Capture screen 0` is the main display).
+///
+/// AVFoundation numbers its screens after the cameras (`[0] FaceTime HD Camera`, `[1] Capture screen 0`), so a bare
+/// index would open a camera on any Mac that has one (#1790). FFmpeg also takes a device by its name and looks the
+/// screens up by this one, which needs no device listing first.
+pub fn avfoundation_screen_device(monitor_index: usize) -> String {
+    format!("Capture screen {monitor_index}")
 }
 
 /// Lists capture devices supported by FFmpeg on `platform`.
@@ -868,6 +881,8 @@ fn args_read_stdin(args: &[String]) -> bool {
 /// The thread that writes screen frames into one FFmpeg process's stdin.
 struct FrameFeeder {
     end: Arc<AtomicBool>,
+    /// Frames written into the pipe so far.
+    written: Arc<AtomicU64>,
     handle: JoinHandle<Result<()>>,
 }
 
@@ -883,6 +898,8 @@ impl FrameFeeder {
     ) -> Result<Self> {
         let end = Arc::new(AtomicBool::new(false));
         let ended = end.clone();
+        let written_frames = Arc::new(AtomicU64::new(0));
+        let frames_out = written_frames.clone();
         let handle = thread::Builder::new()
             .name("sharex-ffmpeg-frames".into())
             .spawn(move || -> Result<()> {
@@ -918,6 +935,7 @@ impl FrameFeeder {
                             return Ok(());
                         }
                         written += 1;
+                        frames_out.store(written, Ordering::Release);
                     }
                     let next = start + Duration::from_secs_f64(written as f64 / f64::from(fps));
                     if let Some(wait) = next.checked_duration_since(Instant::now()) {
@@ -927,14 +945,18 @@ impl FrameFeeder {
                 Ok(())
             })
             .context("spawning the FFmpeg frame thread")?;
-        Ok(Self { end, handle })
+        Ok(Self { end, written: written_frames, handle })
     }
 
-    fn join(self) -> Result<()> {
+    /// Ends the thread and returns how many frames it wrote, or why the capture stopped early.
+    fn join(self) -> (u64, Result<()>) {
         self.end.store(true, Ordering::Release);
-        self.handle
+        let result = self
+            .handle
             .join()
-            .map_err(|_| anyhow!("The FFmpeg frame thread panicked."))?
+            .map_err(|_| anyhow!("The FFmpeg frame thread panicked."))
+            .and_then(|r| r);
+        (self.written.load(Ordering::Acquire), result)
     }
 }
 
@@ -1122,7 +1144,7 @@ pub fn build_ffmpeg_args(
                         .strip_prefix("avfoundation:")
                         .filter(|s| !s.is_empty())
                         .map(str::to_string)
-                        .unwrap_or_else(|| options.monitor_index.to_string());
+                        .unwrap_or_else(|| avfoundation_screen_device(options.monitor_index));
                     let audio_idx = if ffmpeg.is_audio_source_selected() {
                         ffmpeg
                             .audio_source
@@ -1805,6 +1827,8 @@ struct ProcessSummary {
     /// FFmpeg wrote the segment out.
     complete: bool,
     video_frames: u64,
+    /// Frames ShareX wrote into FFmpeg's stdin, when it fed them.
+    frames_fed: Option<u64>,
     stderr_log: String,
 }
 
@@ -1824,13 +1848,14 @@ impl RunningFfmpeg {
         track_progress: bool,
         rawvideo_mode: bool,
         callbacks: RecorderCallbacks,
+        stdin: Stdio,
         shared_stdin: Arc<Mutex<Option<ChildStdin>>>,
     ) -> Result<Self> {
         // `ExternalCLIManager.Open`: `DebugHelper.WriteLine($"CLI: \"{psi.FileName}\" {psi.Arguments}")`.
         log::info!("{}", cli_log_line(ffmpeg_path, args));
         let mut child = crate::sys::console_command(ffmpeg_path)
             .args(args)
-            .stdin(Stdio::piped())
+            .stdin(stdin)
             .stdout(Stdio::null())
             .stderr(Stdio::piped())
             .spawn()
@@ -1883,6 +1908,7 @@ impl RunningFfmpeg {
                 capture_error: None,
                 complete: true,
                 video_frames: parser.video_frames,
+                frames_fed: None,
                 stderr_log: full_log,
             }
         });
@@ -1968,10 +1994,10 @@ impl RunningFfmpeg {
 
         let _ = self.stdin.lock().unwrap().take();
         // A capture error ends the input early; FFmpeg still writes out what it got.
-        let capture_error = self
-            .feeder
-            .take()
-            .and_then(|feeder| feeder.join().err())
+        let fed = self.feeder.take().map(FrameFeeder::join);
+        let frames_fed = fed.as_ref().map(|(frames, _)| *frames);
+        let capture_error = fed
+            .and_then(|(_, result)| result.err())
             .map(|err| format!("{err:#}"));
         let mut summary = self
             .reader_handle
@@ -1981,10 +2007,12 @@ impl RunningFfmpeg {
                 capture_error: None,
                 complete: true,
                 video_frames: 0,
+                frames_fed: None,
                 stderr_log: String::new(),
             });
 
         summary.capture_error = capture_error;
+        summary.frames_fed = frames_fed;
         if !status.success() {
             // Without frames FFmpeg fails too; the earlier segments are still good.
             if summary.capture_error.is_some() {
@@ -2054,12 +2082,15 @@ fn run_ffmpeg_to_completion(
     stop_timeout: Duration,
 ) -> Result<ProcessSummary> {
     let shared_stdin = Arc::new(Mutex::new(None));
+    // Nothing is ever written to a batch run (concat, second pass), and an open pipe would keep one that reads its
+    // input from stdin waiting forever (#1784). Stopping it is a kill, by `abort_flag`.
     let running = RunningFfmpeg::spawn(
         ffmpeg_path,
         args,
         track_progress,
         false,
         callbacks.clone(),
+        Stdio::null(),
         shared_stdin,
     )?;
     running.finish(false, stop_timeout, abort_flag, None)
@@ -2224,10 +2255,17 @@ impl FfmpegRecorder {
     }
 
     /// Takes a finished segment. A lost screen capture is logged, and nothing more is recorded after it.
+    ///
+    /// A segment that got no frames (a capture lost, or a stop, before the first one) is left out: it holds no video,
+    /// and joining it to the others would fail the whole recording (#1784).
     fn keep_segment(&mut self, summary: ProcessSummary, seg_path: PathBuf) {
         self.total_video_frames = self.total_video_frames.saturating_add(summary.video_frames);
-        if summary.complete && seg_path.is_file() {
+        let empty = summary.frames_fed == Some(0)
+            || std::fs::metadata(&seg_path).is_ok_and(|m| m.len() == 0);
+        if summary.complete && seg_path.is_file() && !empty {
             self.completed_segments.push(seg_path);
+        } else if empty {
+            log::warn!("Leaving out the empty recording segment {}", seg_path.display());
         }
         if let Some(err) = summary.capture_error {
             log::error!("FFmpeg recording ended early: {err}");
@@ -2305,6 +2343,7 @@ impl FfmpegRecorder {
             false,
             rawvideo,
             self.callbacks.clone(),
+            Stdio::piped(),
             self.active_stdin.clone(),
         )?;
         if rawvideo && let Some(source) = &self.frame_source {
@@ -2408,6 +2447,9 @@ impl RecorderBackend for FfmpegRecorder {
             return Ok(());
         }
         self.clock.pause();
+        // Paused before the segment ends: its process is taken either way, so a segment that ends with an error still
+        // leaves the recorder paused, and Resume starts the next one, instead of a stopped clock with no process.
+        self.paused = true;
         if let Some((proc, seg_path)) = self.active_process.take() {
             let summary = proc.finish(
                 true,
@@ -2417,7 +2459,6 @@ impl RecorderBackend for FfmpegRecorder {
             )?;
             self.keep_segment(summary, seg_path);
         }
-        self.paused = true;
         Ok(())
     }
 
@@ -2680,7 +2721,6 @@ pub fn create_ffmpeg_recorder_with_two_pass(
 mod tests {
     use super::*;
     use std::process::Command;
-    use std::sync::atomic::AtomicU64;
 
     static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
 
@@ -2959,7 +2999,17 @@ mod tests {
         mac.ffmpeg.audio_source = "avfoundation:1".into();
         let mac_args = format_cli_args(&build_ffmpeg_args(&mac, false).unwrap());
         assert!(mac_args.contains("-f avfoundation"));
-        assert!(mac_args.contains("-capture_cursor 1 -i 0:1"));
+        assert!(mac_args.contains("-capture_cursor 1 -i \"Capture screen 0:1\""));
+        // A chosen device keeps its index.
+        mac.ffmpeg.video_source = "avfoundation:2".into();
+        let picked = build_ffmpeg_args(&mac, false).unwrap();
+        assert!(picked.iter().any(|a| a == "2:1"), "{picked:?}");
+        // Another screen goes by its own name, never by a bare index that a camera holds.
+        mac.ffmpeg.video_source = "gdigrab".into();
+        mac.ffmpeg.audio_source = FFmpegOptions::DEVICE_NONE.into();
+        mac.monitor_index = 1;
+        let second = build_ffmpeg_args(&mac, false).unwrap();
+        assert!(second.iter().any(|a| a == "Capture screen 1:none"), "{second:?}");
         assert!(mac_args.contains("-vf crop=1280:720:10:20"));
 
         // Linux X11 x11grab + pulse & alsa
@@ -3656,15 +3706,54 @@ esac
         recorder.frame_source_opener = Some(|_| Ok((Box::new(CountingFrames(0)), (640, 480))));
         recorder.prepare().unwrap();
         assert_eq!(recorder.capture_rect(), PixelRect::new(0, 0, 640, 480));
-        recorder.start().unwrap();
-        thread::sleep(Duration::from_millis(100));
-        recorder.request_stop();
-        recorder.wait().unwrap();
+        within(Duration::from_secs(60), move || {
+            recorder.start().unwrap();
+            // Stopping before the first frame would leave an empty recording on a busy machine (#1808).
+            frames_written(&recorder, 1);
+            recorder.request_stop();
+            recorder.wait().unwrap();
+        });
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Hands out two frames, then fails as a screen capture that stopped being shared does.
-    struct FailingFrames(u8);
+    /// Waits until the frame thread has written `frames` frames into FFmpeg's pipe, and fails instead of hanging.
+    fn frames_written(recorder: &FfmpegRecorder, frames: u64) {
+        let process = recorder.active_process.as_ref().expect("the recording has not started");
+        let feeder = process.0.feeder.as_ref().expect("the recording has no frame thread");
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while feeder.written.load(Ordering::Acquire) < frames {
+            assert!(Instant::now() < deadline, "the frame thread did not write {frames} frames");
+            // Counted again after it ended, since it may have written its last frames since the count above.
+            let ended = feeder.handle.is_finished();
+            let written = feeder.written.load(Ordering::Acquire);
+            assert!(!ended || written >= frames, "the frame thread ended after writing {written} of {frames} frames");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Hands out the frames of `.0`, and says on its channel when it is asked for its `.2`-th frame.
+    struct SignalsOnCall<S>(S, u32, u32, std::sync::mpsc::Sender<()>);
+
+    impl<S: RawFrameSource> RawFrameSource for SignalsOnCall<S> {
+        fn capture_frame(
+            &mut self,
+            region: PixelRect,
+            width: u32,
+            height: u32,
+            bgra: &mut [u8],
+            timeout: Duration,
+            stop: &Arc<AtomicBool>,
+        ) -> Result<bool> {
+            self.1 = self.1.saturating_add(1);
+            if self.1 == self.2 {
+                let _ = self.3.send(());
+            }
+            self.0.capture_frame(region, width, height, bgra, timeout, stop)
+        }
+    }
+
+    /// Hands out two frames, then fails as a screen capture that stopped being shared does, and says so on its channel.
+    struct FailingFrames(u8, std::sync::mpsc::Sender<()>);
 
     impl RawFrameSource for FailingFrames {
         fn capture_frame(
@@ -3677,6 +3766,7 @@ esac
             _stop: &Arc<AtomicBool>,
         ) -> Result<bool> {
             if self.0 >= 2 {
+                let _ = self.1.send(());
                 bail!("sharing stopped");
             }
             self.0 += 1;
@@ -3716,23 +3806,152 @@ esac
             on_diagnostic: Some(Arc::new(move |m| sink.lock().unwrap().push(m))),
             on_encoding_progress: None,
         };
+        let (failed, capture_failed) = std::sync::mpsc::channel();
         let mut recorder = FfmpegRecorder::new(opts, ffmpeg_opts, false, callbacks)
             .unwrap()
             .with_ffmpeg_path(&fake_ffmpeg)
             .with_platform(CapturePlatform::LinuxWayland)
-            .with_frame_source(Box::new(FailingFrames(0)));
-        recorder.start().unwrap();
-        thread::sleep(Duration::from_millis(300));
-        // Pausing and resuming after the loss must not start a segment that would fail the whole recording.
-        recorder.pause().unwrap();
-        recorder.resume(None).unwrap();
-        recorder.request_stop();
-        recorder.wait().unwrap();
+            .with_frame_source(Box::new(FailingFrames(0, failed)));
+        within(Duration::from_secs(60), move || {
+            recorder.start().unwrap();
+            capture_failed
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the frame source never failed");
+            frame_thread_ended(&recorder);
+            // Pausing and resuming after the loss must not start a segment that would fail the whole recording.
+            recorder.pause().unwrap();
+            recorder.resume(None).unwrap();
+            recorder.request_stop();
+            recorder.wait().unwrap();
+        });
 
         assert!(!std::fs::read(&out_path).unwrap().is_empty());
         let messages = messages.lock().unwrap();
         assert!(messages.iter().any(|m| m.contains("sharing stopped")), "{messages:?}");
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The frame thread ends right after the capture fails; pausing or stopping before that would count the error as
+    /// the stop's own.
+    fn frame_thread_ended(recorder: &FfmpegRecorder) {
+        let feeder = &recorder.active_process.as_ref().unwrap().0.feeder;
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !feeder.as_ref().unwrap().handle.is_finished() {
+            assert!(Instant::now() < deadline, "the frame thread did not end after the capture failed");
+            thread::sleep(Duration::from_millis(5));
+        }
+    }
+
+    /// Hands out two frames, then says so on the channel and waits for the segment to end before failing, as a capture
+    /// lost on a busy machine only after a pause does. Every later call fails at once, and the first says so too.
+    struct LateFailingFrames(u8, std::sync::mpsc::Sender<()>);
+
+    impl RawFrameSource for LateFailingFrames {
+        fn capture_frame(
+            &mut self,
+            _region: PixelRect,
+            _width: u32,
+            _height: u32,
+            bgra: &mut [u8],
+            _timeout: Duration,
+            stop: &Arc<AtomicBool>,
+        ) -> Result<bool> {
+            self.0 = self.0.saturating_add(1);
+            if self.0 == 3 {
+                let _ = self.1.send(());
+                while !stop.load(Ordering::Acquire) {
+                    thread::sleep(Duration::from_millis(5));
+                }
+            }
+            if self.0 == 4 {
+                let _ = self.1.send(());
+            }
+            if self.0 >= 3 {
+                bail!("sharing stopped");
+            }
+            bgra.fill(self.0);
+            Ok(true)
+        }
+    }
+
+    /// The capture is lost only after the pause, so the next segment gets no frames at all (#1784).
+    #[test]
+    fn a_capture_lost_after_a_pause_keeps_the_first_segment() {
+        if sharex_session::Os::current() == Os::Windows {
+            return;
+        }
+        let dir = temp_dir("lost-late");
+        let fake_ffmpeg = dir.join("ffmpeg");
+        std::fs::write(&fake_ffmpeg, COPY_STDIN_FFMPEG).unwrap();
+        assert!(Command::new("chmod")
+            .args(["+x", &fake_ffmpeg.to_string_lossy()])
+            .status()
+            .unwrap()
+            .success());
+
+        let out_path = dir.join("lost.webm");
+        let opts = RecordingOptions {
+            output_path: out_path.clone(),
+            target: RecordingTarget::Region(PixelRect::new(0, 0, 4, 4)),
+            frames_per_second: 30,
+            ..RecordingOptions::default()
+        };
+        let ffmpeg_opts = FFmpegOptions {
+            video_codec: FFmpegVideoCodec::libvpx_vp9,
+            ..FFmpegOptions::default()
+        };
+        let messages = Arc::new(Mutex::new(Vec::new()));
+        let sink = messages.clone();
+        let callbacks = RecorderCallbacks {
+            on_diagnostic: Some(Arc::new(move |m| sink.lock().unwrap().push(m))),
+            on_encoding_progress: None,
+        };
+        let (failed, capture_failed) = std::sync::mpsc::channel();
+        let mut recorder = FfmpegRecorder::new(opts, ffmpeg_opts, false, callbacks)
+            .unwrap()
+            .with_ffmpeg_path(&fake_ffmpeg)
+            .with_platform(CapturePlatform::LinuxWayland)
+            .with_frame_source(Box::new(LateFailingFrames(0, failed)));
+        within(Duration::from_secs(60), move || {
+            let next_call = || capture_failed.recv_timeout(Duration::from_secs(30)).expect("no frame was asked for");
+            recorder.start().unwrap();
+            // Both frames are in; the capture has not failed yet.
+            next_call();
+            recorder.pause().unwrap();
+            recorder.resume(None).unwrap();
+            // The second segment loses the capture before its first frame.
+            next_call();
+            frame_thread_ended(&recorder);
+            recorder.request_stop();
+            recorder.wait().unwrap();
+        });
+        let messages = messages.lock().unwrap();
+        assert!(messages.iter().any(|m| m.contains("sharing stopped")), "{messages:?}");
+
+        // Only the first segment's two frames (4 x 4 BGRA): nothing was concatenated with an empty second segment.
+        let bytes = std::fs::read(&out_path).unwrap();
+        assert!(!bytes.is_empty());
+        assert_eq!(bytes.len() % 64, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// Runs `body` on its own thread and fails the test when it takes longer than `limit`, instead of hanging CI.
+    fn within(limit: Duration, body: impl FnOnce() + Send + 'static) {
+        let (done, finished) = std::sync::mpsc::channel();
+        let handle = thread::spawn(move || {
+            body();
+            let _ = done.send(());
+        });
+        match finished.recv_timeout(limit) {
+            Ok(()) => handle.join().unwrap(),
+            // The body panicked: report its panic.
+            Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
+                if let Err(panic) = handle.join() {
+                    std::panic::resume_unwind(panic);
+                }
+            }
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout) => panic!("still running after {limit:?}"),
+        }
     }
 
     /// The raw video input gets frames at the recording's rate until the recording stops.
@@ -3751,6 +3970,9 @@ esac
             .unwrap()
             .success());
 
+        // Well past the source's 3 frames, so the ones after them repeat the last.
+        const ASKED_FOR: u32 = 8;
+        let (asked, frames_asked_for) = std::sync::mpsc::channel();
         let out_path = dir.join("fed.webm");
         let opts = RecordingOptions {
             output_path: out_path.clone(),
@@ -3766,13 +3988,20 @@ esac
             .unwrap()
             .with_ffmpeg_path(&fake_ffmpeg)
             .with_platform(CapturePlatform::LinuxWayland)
-            .with_frame_source(Box::new(CountingFrames(0)));
-        recorder.start().unwrap();
-        thread::sleep(Duration::from_millis(300));
-        recorder.request_stop();
-        recorder.wait().unwrap();
+            .with_frame_source(Box::new(SignalsOnCall(CountingFrames(0), 0, ASKED_FOR, asked)));
+        within(Duration::from_secs(60), move || {
+            recorder.start().unwrap();
+            // Waiting on the frame source rather than the clock: a busy machine runs the frame thread late (#1808).
+            frames_asked_for
+                .recv_timeout(Duration::from_secs(30))
+                .expect("the frame thread stopped asking for frames");
+            recorder.request_stop();
+            recorder.wait().unwrap();
+        });
 
-        // 4 x 4 (5 x 5 made even) BGRA frames; the last one repeats while the screen does not change.
+        // 4 x 4 (5 x 5 made even) BGRA frames; the last one repeats while the screen does not change. By its 8th call
+        // the frame thread has written a frame for each of the 7 before, so 5 is more than the source's 3 with room to
+        // spare.
         let bytes = std::fs::read(&out_path).unwrap();
         assert_eq!(bytes.len() % 64, 0);
         assert!(bytes.len() / 64 >= 5, "{} frames", bytes.len() / 64);

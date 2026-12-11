@@ -129,10 +129,13 @@ pub fn show(cx: &mut App) {
 /// `LogoImage`: 160x160.
 const LOGO_SIZE: u32 = 160;
 
-/// `ShareXResources.Logo` (`ShareX.HelpersLib/Resources/ShareX_Logo.png`, 256x256) scaled to `size` device pixels.
+/// `ShareXResources.Logo` (`ShareX.HelpersLib/Resources/ShareX_Logo.png`, 256x256), embedded once for the About window,
+/// the start screen, the tray's test upload and the custom uploader test.
+pub(crate) static LOGO_PNG: &[u8] = include_bytes!("../assets/ShareX_Logo.png");
+
+/// [`LOGO_PNG`] scaled to `size` device pixels.
 pub(crate) fn logo(size: u32) -> Option<Arc<RenderImage>> {
-    static PNG: &[u8] = include_bytes!("../assets/ShareX_Logo.png");
-    let image = image::load_from_memory_with_format(PNG, image::ImageFormat::Png).ok()?.into_rgba8();
+    let image = image::load_from_memory_with_format(LOGO_PNG, image::ImageFormat::Png).ok()?.into_rgba8();
     let resized = if image.dimensions() == (size, size) {
         image
     } else {

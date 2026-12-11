@@ -96,7 +96,7 @@ impl MonitorInfo {
     }
 }
 
-/// A visible top-level window.
+/// A visible top-level window, or on Windows its client area or a control inside it (`kind`).
 #[derive(Clone, Debug)]
 pub struct WindowInfo {
     pub title: String,
@@ -106,6 +106,31 @@ pub struct WindowInfo {
     pub bounds: PixelRect,
     /// The native handle: the `HWND` on Windows, the X11 window or `CGWindowID` elsewhere; 0 when unknown.
     pub handle: u64,
+    /// What the rectangle is: the window itself, its client area or a control inside it. Only Windows lists client
+    /// areas and controls.
+    pub kind: WindowKind,
+}
+
+/// What a [`WindowInfo`] rectangle is (`SimpleWindowInfo.IsWindow` and `WindowsRectangleList`'s child windows).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum WindowKind {
+    /// A top-level window (`IsWindow`).
+    #[default]
+    Window,
+    /// A window's client area: the window's handle and title with the bounds of `GetClientRect`, listed when they
+    /// differ from the window's.
+    ClientArea,
+    /// A control inside a window (a child window on Windows). Region Capture leaves these out unless it detects
+    /// controls (`RegionCaptureOptions.DetectControls`).
+    Control,
+}
+
+impl WindowKind {
+    /// `SimpleWindowInfo.IsWindow`: a top-level window, not its client area or a control. Only these name a capture
+    /// (`%t`, the window's title and process) and give Region Capture's result a window handle.
+    pub fn is_window(self) -> bool {
+        self == WindowKind::Window
+    }
 }
 
 /// A frozen image of every monitor.
@@ -428,6 +453,7 @@ fn xcap_windows() -> Vec<WindowInfo> {
                 pid: w.pid().unwrap_or(0),
                 handle: w.id().map(u64::from).unwrap_or(0),
                 bounds: xcap_window_rect((x, y, wd, ht), max_scale),
+                kind: WindowKind::Window,
             })
         })
         .collect();
@@ -573,8 +599,10 @@ pub fn capture_rect(rect: PixelRect) -> Result<RgbaImage> {
 pub fn capture_rect_with_cursor(rect: PixelRect, include_cursor: bool) -> Result<RgbaImage> {
     anyhow::ensure!(rect.width > 0 && rect.height > 0, "empty capture rectangle");
     if cfg!(target_os = "windows") {
-        let list = xcap_monitors()?;
-        let infos = monitors()?;
+        // One listing for both: two could differ when a monitor is plugged in or out between them, and the zip below
+        // would pair a monitor with another's bounds.
+        let Listed { xcap, infos } = list_monitors()?;
+        let list = xcap.context("listing monitors")?;
         let mut image = RgbaImage::new(rect.width, rect.height);
         for (m, info) in list.iter().zip(infos.iter()) {
             let Some(part) = info.bounds.intersect(&rect) else { continue };
@@ -835,7 +863,7 @@ pub fn active_window() -> Option<(WindowInfo, PixelRect)> {
         // from the wrong corner).
         let mut bounds = xcap_window_rect((w.x().ok()?, w.y().ok()?, w.width().ok()?, w.height().ok()?), xcap_window_scale());
         sys::window_rects(&mut [&mut bounds]);
-        Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds, handle: w.id().map(u64::from).unwrap_or(0) }, bounds))
+        Some((WindowInfo { title: w.title().unwrap_or_default(), app_name: w.app_name().unwrap_or_default(), pid: w.pid().unwrap_or(0), bounds, handle: w.id().map(u64::from).unwrap_or(0), kind: WindowKind::Window }, bounds))
     }
 }
 
@@ -916,10 +944,39 @@ pub fn restore_and_activate_window(handle: u64) -> (bool, bool) {
     {
         sys::windows::restore_and_activate(handle)
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        // Its app comes forward so the window looks active; [`window_content`] draws the window whatever covers it.
+        match window_by_handle(handle) {
+            Some((window, _)) => (false, sys::macos::input::activate_app_for_capture(window.pid)),
+            None => (false, true),
+        }
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         // Hyprland: focus it, which also shows its workspace. Elsewhere there is nothing to do.
         (false, sys::compositor_activate(handle).unwrap_or(true))
+    }
+}
+
+/// `rect` (desktop pixels) as the screen would show it with the window `handle` in front (#1789): the window with its
+/// sheets, popovers and menus and its shadow, over what is below it, opaque, without the cursor, at `rect`'s size.
+/// macOS only, where the Window Server keeps each window's image, so a window covered by another app's is still
+/// captured whole. `None` elsewhere, where the window is captured from the screen once [`restore_and_activate_window`]
+/// has brought it to the front, as ShareX does, or when the images can't be made.
+pub fn window_content(handle: u64, rect: PixelRect) -> Option<RgbaImage> {
+    #[cfg(target_os = "macos")]
+    {
+        let (id, scale) = (u32::try_from(handle).ok()?, max_monitor_scale());
+        let window = sys::macos_capture::window_image(id, rect, scale, true)?;
+        let mut image = sys::macos_capture::below_window_image(id, rect, scale)?;
+        image::imageops::overlay(&mut image, &window, 0, 0);
+        Some(image)
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = (handle, rect);
+        None
     }
 }
 
@@ -1069,8 +1126,9 @@ impl Drop for TaskbarHidden {
 /// `Screenshot.CaptureWindowTransparent`: the window with its rounded corners (and its shadow) transparent, captured
 /// over a background that turns white, black and white again under it ([`transparent`]). When the background can't be
 /// put under the window, the window is captured plainly; when the two white captures differ (the window changed
-/// meanwhile), the last one is used as it is, opaque. `None` where the system can't do it (Windows only, as in ShareX),
-/// for the caller to capture the window plainly.
+/// meanwhile), the last one is used as it is, opaque. On macOS the Window Server's own image of the window gives the
+/// same without a background (#1794). `None` where the system can't do it (Linux), for the caller to capture the window
+/// plainly.
 pub fn capture_window_transparent(handle: u64, options: &TransparentOptions) -> Result<Option<RgbaImage>> {
     capture_window_transparent_core(handle, None, options)
 }
@@ -1155,7 +1213,38 @@ fn capture_window_transparent_core(handle: u64, window_image: Option<(&RgbaImage
         }
         Ok(Some(image))
     }
-    #[cfg(not(target_os = "windows"))]
+    #[cfg(target_os = "macos")]
+    {
+        // The Window Server's own image of the window (#1794): its rounded corners and, with Capture shadow, its shadow
+        // come with their alpha, with no background to put under it.
+        let Some((window, _)) = window_by_handle(handle) else { anyhow::bail!("the window is gone") };
+        if let Some((image, rect)) = window_image
+            && (window.bounds != rect || image.dimensions() != (rect.width, rect.height))
+        {
+            log::debug!("transparent capture skipped: the window rectangle changed");
+            return Ok(None);
+        }
+        let scale = max_monitor_scale();
+        let screens: Vec<PixelRect> = monitors()?.iter().map(|m| m.bounds).collect();
+        // Capture shadow offset is how far ShareX looks for the shadow on Windows; macOS's shadows reach further.
+        let margin = options.shadow_offset.max(sys::macos_capture::shadow_margin(scale));
+        let rect = transparent::capture_rect(window.bounds, options.shadow, margin, &screens);
+        let Some(handle) = u32::try_from(handle).ok() else { return Ok(None) };
+        let Some(mut image) = sys::macos_capture::window_image(handle, rect, scale, options.shadow) else {
+            log::debug!("transparent capture failed: no image of the window");
+            return Ok(None);
+        };
+        if let Some((source, _)) = window_image {
+            transparent::copy_opaque_pixels(source, &mut image, (window.bounds.x - rect.x, window.bounds.y - rect.y));
+        }
+        if options.cursor
+            && let Some((cursor, (x, y))) = cursor_image(None)
+        {
+            draw_cursor(&mut image, &cursor, (x - rect.x) as i64, (y - rect.y) as i64);
+        }
+        Ok(Some(transparent::auto_crop(image)))
+    }
+    #[cfg(not(any(target_os = "windows", target_os = "macos")))]
     {
         let _ = (handle, window_image, options);
         Ok(None)

@@ -27,7 +27,7 @@ pub(crate) mod geometry;
 pub(crate) mod wayland;
 pub(crate) mod x11;
 
-use crate::{DirectCapture, MonitorInfo, PixelRect, WindowInfo};
+use crate::{DirectCapture, MonitorInfo, PixelRect, WindowInfo, WindowKind};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc;
 use std::time::Duration;
@@ -165,7 +165,7 @@ pub(crate) fn compositor_activate(handle: u64) -> Option<bool> {
 fn window_info(w: wayland::hyprland_ipc::Window, monitors: &[MonitorInfo]) -> Option<WindowInfo> {
     let m = monitors.iter().find(|m| m.name == w.monitor)?.bounds;
     let (x, y, width, height) = wayland::hyprland_ipc::to_desktop(&w, (m.x, m.y, m.width, m.height));
-    Some(WindowInfo { title: w.title, app_name: w.class, pid: w.pid, bounds: PixelRect { x, y, width, height }, handle: w.handle })
+    Some(WindowInfo { title: w.title, app_name: w.class, pid: w.pid, bounds: PixelRect { x, y, width, height }, handle: w.handle, kind: WindowKind::Window })
 }
 
 /// Hyprland's window list, read on a thread so it overlaps the grab. `None` outside Hyprland.

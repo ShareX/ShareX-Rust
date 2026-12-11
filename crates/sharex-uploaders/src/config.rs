@@ -545,7 +545,9 @@ impl Default for PrivateBinSettings {
     }
 }
 
-fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
+/// A `null` read as the type's default, as Newtonsoft.Json leaves the member's default value: for
+/// `#[serde(deserialize_with = "de_null_default")]` across the crate.
+pub(crate) fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
 where
     D: serde::Deserializer<'de>,
     T: Default + serde::Deserialize<'de>,
@@ -1034,6 +1036,12 @@ pub struct UploadersConfig {
     /// user did not change them. Not a setting: never serialized.
     #[serde(skip)]
     pub legacy_secrets: crate::legacy_secrets::LegacySecrets,
+
+    /// The text format of the task that uploads (`TaskReferenceHelper.TextFormat`, from the task's
+    /// `AdvancedSettings.TextFormat`), which Paste2 and Slexy send and Pastebin falls back to when its own is empty.
+    /// Set per upload by the app; `"text"` otherwise, the task setting's default. Not a setting: never serialized.
+    #[serde(skip)]
+    pub task_text_format: String,
 }
 
 impl std::fmt::Debug for UploadersConfig {
@@ -1297,6 +1305,7 @@ impl Default for UploadersConfig {
             application_version: String::new(),
             other: Map::new(),
             legacy_secrets: Default::default(),
+            task_text_format: "text".into(),
         }
     }
 }
@@ -1316,7 +1325,16 @@ impl UploadersConfig {
     /// Loads `UploadersConfig.json` (with the fallbacks of `SettingsBase`), reading the values legacy ShareX saved
     /// encrypted ([`crate::legacy_secrets`]).
     pub fn load(path: &std::path::Path, backup_folder: Option<&std::path::Path>) -> Self {
-        sharex_core::settings::load_with(path, backup_folder, |raw| Ok(Self::from_legacy_value(raw)?))
+        Self::load_reported(path, backup_folder).0
+    }
+
+    /// [`Self::load`], also saying whether the file itself could be read
+    /// ([`sharex_core::settings::LoadReport`]).
+    pub fn load_reported(
+        path: &std::path::Path,
+        backup_folder: Option<&std::path::Path>,
+    ) -> (Self, sharex_core::settings::LoadReport) {
+        sharex_core::settings::load_with_reported(path, backup_folder, |raw| Ok(Self::from_legacy_value(raw)?))
     }
 
     /// The settings of an `UploadersConfig.json` text, reading the values legacy ShareX saved encrypted.

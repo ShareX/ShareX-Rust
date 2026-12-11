@@ -1,0 +1,11 @@
+ui:
+  MessageBox_Abort: "Прервать"
+  MessageBox_Cancel: "Отменить"
+  MessageBox_Continue: "Продолжить"
+  MessageBox_Ignore: "Пропустить"
+  MessageBox_No: "Нет"
+  MessageBox_OK: "ОК"
+  MessageBox_Retry: "Повторить"
+  MessageBox_Try_again: "Повторить попытку"
+  MessageBox_Yes: "Да"
+  SettingsNavigation_Search_settings: "Поиск в настройках"

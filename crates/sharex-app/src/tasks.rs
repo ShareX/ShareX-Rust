@@ -42,6 +42,32 @@ pub struct TaskItem {
     pub upload_result: Option<sharex_uploaders::UploadResult>,
 }
 
+impl TaskItem {
+    /// A new task row started now, with no upload yet.
+    pub fn new(id: u64, file_name: String, file_path: Option<PathBuf>, kind: sharex_uploaders::DataKind, status: TaskStatus, image: Option<Arc<image::RgbaImage>>) -> Self {
+        Self {
+            id,
+            file_name,
+            file_path,
+            url: None,
+            status,
+            error: None,
+            image,
+            thumbnail_file: None,
+            started: chrono::Local::now(),
+            data_kind: kind,
+            host: String::new(),
+            thumbnail_url: None,
+            deletion_url: None,
+            shortened_url: None,
+            progress: None,
+            upload_cancel: None,
+            downloading: false,
+            upload_result: None,
+        }
+    }
+}
+
 /// `TaskHelpers.PrepareImage`: the image in the task's format with its encoder options (PNG bit depth, compression
 /// level and filter, JPEG quality and subsampling, GIF palette, BMP bit depth, WebP), and, with "Use JPEG when larger
 /// than" (`ImageAutoUseJPEG`), as a JPEG on white once it is larger than that many kB: at the JPEG quality, or with
@@ -92,12 +118,14 @@ fn encoder_options(settings: &sharex_core::settings::TaskSettingsImage) -> share
         quality: if settings.image_format == ImageFormat::WEBP { clamp(settings.image_web_p_quality) } else { clamp(settings.image_jpeg_quality) },
         webp_lossless: settings.image_web_p_lossless,
         webp_compression_effort: clamp(settings.image_web_p_compression_effort),
-        png_filter: match settings.image_png_filter {
-            SKPngEncoderFilterFlags::None => PngFilter::None,
-            SKPngEncoderFilterFlags::Sub => PngFilter::Sub,
-            SKPngEncoderFilterFlags::Up => PngFilter::Up,
-            SKPngEncoderFilterFlags::Avg => PngFilter::Avg,
-            SKPngEncoderFilterFlags::Paeth => PngFilter::Paeth,
+        // `GetPNGEncoderOptions`: a single filter as it is; a combination, `NoFilters` or anything else as
+        // `AllFilters` (the encoder's per-row adaptive pick).
+        png_filter: match settings.image_png_filter.single_filter() {
+            Some(SKPngEncoderFilterFlags::None) => PngFilter::None,
+            Some(SKPngEncoderFilterFlags::Sub) => PngFilter::Sub,
+            Some(SKPngEncoderFilterFlags::Up) => PngFilter::Up,
+            Some(SKPngEncoderFilterFlags::Avg) => PngFilter::Avg,
+            Some(SKPngEncoderFilterFlags::Paeth) => PngFilter::Paeth,
             _ => PngFilter::AllFilters,
         },
         png_compression_level: settings.image_png_compression_level.clamp(0, 9) as u8,
@@ -281,35 +309,11 @@ fn run_image_task(image: image::RgbaImage, metadata: TaskMetadata, task: TaskSet
         return;
     }
 
-    let id = {
-        let state = AppState::get_mut(cx);
-        let id = state.next_task_id;
-        state.next_task_id += 1;
-        id
-    };
+    let id = AppState::get_mut(cx).alloc_task_id();
     // One image shared by the task and the jobs below: a full screen capture is tens of MB, too much to copy.
     let image = Arc::new(image);
-    let mut item = TaskItem {
-        id,
-        file_name: String::new(),
-        file_path: None,
-        url: None,
-        // `TaskStatus.Preparing` through the after capture tasks; it is working once it uploads.
-        status: TaskStatus::Preparing,
-        error: None,
-        image: Some(image.clone()),
-        thumbnail_file: None,
-        started: chrono::Local::now(),
-        data_kind: sharex_uploaders::DataKind::Image,
-        host: String::new(),
-        thumbnail_url: None,
-        deletion_url: None,
-        shortened_url: None,
-        progress: None,
-        upload_cancel: None,
-        downloading: false,
-        upload_result: None,
-    };
+    // `TaskStatus.Preparing` through the after capture tasks; it is working once it uploads.
+    let mut item = TaskItem::new(id, String::new(), None, sharex_uploaders::DataKind::Image, TaskStatus::Preparing, Some(image.clone()));
     let metadata = TaskMetadata { image_size: Some((image.width(), image.height())), ..metadata };
 
     // `CopyImage(Image, Info.FileName)`: right away, unless the alternative copy needs the file name for its HTML,
@@ -805,32 +809,9 @@ pub(crate) fn file_upload_jobs(path: PathBuf, task: TaskSettings, is_image: bool
 /// TaskCompleted sound, when nothing is uploaded. A missing action result file stops the task, as in `DoFileJobs`.
 pub(crate) fn run_file_job(path: PathBuf, metadata: TaskMetadata, task: TaskSettings, cx: &mut App) {
     let kind = crate::upload_jobs::find_data_type(&path, &task);
-    let id = {
-        let state = AppState::get_mut(cx);
-        let id = state.next_task_id;
-        state.next_task_id += 1;
-        id
-    };
-    let item = TaskItem {
-        id,
-        file_name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-        file_path: Some(path.clone()),
-        url: None,
-        status: TaskStatus::Working,
-        error: None,
-        image: None,
-        thumbnail_file: None,
-        started: chrono::Local::now(),
-        data_kind: kind,
-        host: String::new(),
-        thumbnail_url: None,
-        deletion_url: None,
-        shortened_url: None,
-        progress: None,
-        upload_cancel: None,
-        downloading: false,
-        upload_result: None,
-    };
+    let id = AppState::get_mut(cx).alloc_task_id();
+    let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+    let item = TaskItem::new(id, file_name, Some(path.clone()), kind, TaskStatus::Working, None);
     list_task(&item, cx);
     let is_image = kind == sharex_uploaders::DataKind::Image;
     file_upload_jobs(path, task.clone(), is_image, cx, move |path, cx| {
@@ -850,25 +831,49 @@ pub(crate) fn run_file_job(path: PathBuf, metadata: TaskMetadata, task: TaskSett
         item.status = TaskStatus::Completed;
         list_task(&item, cx);
         // Disable upload is `upload::start`'s check (`IsUploadAllowed`), which also shows the message.
-        if task.after_capture_job.contains(AfterCaptureTasks::UploadImageToHost) {
-            match std::fs::read(&path) {
-                Ok(bytes) => {
-                    let payload = crate::upload::Payload::Data(kind, Arc::from(bytes));
-                    return crate::upload::start(item.id, payload, TaskJob::Job, task, Some(path), metadata, cx);
-                }
-                Err(e) => log::error!("reading {} to upload it failed: {e}", path.display()),
-            }
+        if !task.after_capture_job.contains(AfterCaptureTasks::UploadImageToHost) {
+            return finish_file_job(item, &metadata, &task, cx);
         }
-        let history_kind = match kind {
-            sharex_uploaders::DataKind::Image => "Image",
-            sharex_uploaders::DataKind::Text => "Text",
-            sharex_uploaders::DataKind::File => "File",
-        };
-        add_to_history(&item, history_kind, "", &metadata, cx);
-        notify_capture_done(&item, &task, cx);
-        crate::main_window::refresh(cx);
-        task_completed(cx);
+        // Read off the UI thread: a recording can be gigabytes.
+        let source = path.clone();
+        let reading = cx.background_executor().spawn(async move { std::fs::read(&source) });
+        cx.spawn(async move |cx| {
+            let read = reading.await;
+            cx.update(|cx| {
+                if !still_listed(item.id, cx) {
+                    return;
+                }
+                match read {
+                    Ok(bytes) => {
+                        let payload = crate::upload::Payload::Data(kind, Arc::from(bytes));
+                        crate::upload::start(item.id, payload, TaskJob::Job, task, Some(path), metadata, cx);
+                    }
+                    Err(e) => {
+                        log::error!("reading {} to upload it failed: {e}", path.display());
+                        finish_file_job(item, &metadata, &task, cx);
+                    }
+                }
+            });
+        })
+        .detach();
     });
+}
+
+/// The end of a file job that uploads nothing: the history, the notification and the TaskCompleted sound.
+fn finish_file_job(item: TaskItem, metadata: &TaskMetadata, task: &TaskSettings, cx: &mut App) {
+    add_to_history(&item, history_kind(item.data_kind), "", metadata, cx);
+    notify_capture_done(&item, task, cx);
+    crate::main_window::refresh(cx);
+    task_completed(cx);
+}
+
+/// The history item type of a task's data (`HistoryItem.Type`, the `EDataType` name).
+pub(crate) fn history_kind(kind: sharex_uploaders::DataKind) -> &'static str {
+    match kind {
+        sharex_uploaders::DataKind::Image => "Image",
+        sharex_uploaders::DataKind::Text => "Text",
+        sharex_uploaders::DataKind::File => "File",
+    }
 }
 
 /// `StopRequested`: the task ends stopped, without uploading or reaching the history.
@@ -886,7 +891,7 @@ pub fn any_busy(cx: &App) -> bool {
 }
 
 /// Whether a task with `status` still counts as busy (`WorkerTask.IsBusy`): queued, preparing, working or stopping.
-fn is_busy(status: TaskStatus) -> bool {
+pub(crate) fn is_busy(status: TaskStatus) -> bool {
     matches!(status, TaskStatus::InQueue | TaskStatus::Preparing | TaskStatus::Working | TaskStatus::Stopping)
 }
 
@@ -1260,6 +1265,23 @@ mod tests {
         let webp = prepare_image(&image, &TaskSettingsImage { image_format: ImageFormat::WEBP, image_web_p_quality: 10, image_jpeg_quality: 90, image_auto_use_jpeg: true, image_auto_use_jpeg_size: 1, ..Default::default() }).unwrap();
         assert_eq!(webp.format, image::ImageFormat::Jpeg);
         assert_eq!(webp.bytes, fixed.bytes);
+    }
+
+    #[test]
+    fn png_filter_flags_reach_the_encoder_as_csharp_passes_them() {
+        use sharex_core::settings::TaskSettingsImage;
+        use sharex_core::SKPngEncoderFilterFlags as F;
+        use sharex_tools::image_converter::PngFilter;
+        let filter = |flags| encoder_options(&TaskSettingsImage { image_png_filter: flags, ..Default::default() }).png_filter;
+        assert_eq!(filter(F::None), PngFilter::None);
+        assert_eq!(filter(F::Sub), PngFilter::Sub);
+        assert_eq!(filter(F::Up), PngFilter::Up);
+        assert_eq!(filter(F::Avg), PngFilter::Avg);
+        assert_eq!(filter(F::Paeth), PngFilter::Paeth);
+        // `GetPNGEncoderOptions` gives Skia `AllFilters` for anything that isn't one filter.
+        for flags in [F::AllFilters, F::NoFilters, F::from_bits(F::Avg.bits() | F::Paeth.bits()), F::from_bits(9)] {
+            assert_eq!(filter(flags), PngFilter::AllFilters, "{flags:?}");
+        }
     }
 
     #[test]

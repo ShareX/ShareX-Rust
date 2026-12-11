@@ -90,7 +90,7 @@ fn create_shortcut(file: &Path, target: &Path) -> windows::core::Result<()> {
 }
 
 /// The shortcut's `StartupApproved\StartupFolder` value, when Windows has written one.
-fn startup_approved() -> Option<Vec<u8>> {
+pub fn startup_approved() -> Option<Vec<u8>> {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_BINARY};
     let key: Vec<u16> = STARTUP_APPROVED_KEY.encode_utf16().chain([0]).collect();
     let value: Vec<u16> = FILE_NAME.encode_utf16().chain([0]).collect();

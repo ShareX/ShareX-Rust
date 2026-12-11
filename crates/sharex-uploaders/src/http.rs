@@ -1,8 +1,8 @@
 //! HTTP requests of the uploaders (`Uploader.SendRequest*`): bodies streamed with progress, multipart forms,
 //! cancellation, and the error report ShareX shows when a request fails.
 
+use crate::proxy_relay::{ProxyRelay, Upstream};
 use crate::url;
-use base64::Engine;
 use sharex_l10n::{tr, uploaders as s};
 use std::io::{Cursor, Read};
 use std::net::ToSocketAddrs;
@@ -186,6 +186,13 @@ impl Multipart {
 }
 
 /// `MimeTypes.GetMimeTypeFromFileName`.
+/// The `Authorization: Basic` header for `username` and `password` (`CreateAuthenticationHeader`).
+pub(crate) fn basic_auth_header(username: &str, password: &str) -> (String, String) {
+    use base64::Engine;
+    let token = base64::engine::general_purpose::STANDARD.encode(format!("{username}:{password}"));
+    ("Authorization".to_string(), format!("Basic {token}"))
+}
+
 pub fn mime_type(file_name: &str) -> String {
     mime_guess::from_path(file_name).first_raw().unwrap_or("application/octet-stream").to_string()
 }
@@ -723,24 +730,6 @@ fn normalize_path(path: &str) -> String {
     path
 }
 
-/// `Proxy-Authorization` for a proxy URL that carries credentials: `basic` over `user:password`.
-/// ureq sends this itself when it tunnels https through the proxy, but not for plain http requests,
-/// so `send` adds it there (`WebProxy` credentials cover both). An https proxy hears the same
-/// requests as an http one, inside TLS ([`TlsProxyRelay`]). Socks proxies authenticate in their
-/// handshake, not with a header, so they give `None`.
-fn proxy_authorization(proxy: &str) -> Option<String> {
-    let (rest, is_http) = match proxy.split_once("://") {
-        Some((scheme, rest)) => (rest, matches!(ProxyKind::from_scheme(Some(scheme)), Some(ProxyKind::Http | ProxyKind::Https))),
-        None => (proxy, true),
-    };
-    if !is_http {
-        return None;
-    }
-    let (credentials, _) = rest.rsplit_once('@')?;
-    let (user, password) = credentials.split_once(':')?;
-    Some(format!("basic {}", base64::engine::general_purpose::STANDARD.encode(format!("{user}:{password}"))))
-}
-
 /// The proxy kinds .NET's `SocketsHttpHandler` takes: http, https (TLS to the proxy), socks4,
 /// socks4a, socks5 and socks5h. The scheme matches in any case, as `Uri` lower-cases it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -772,7 +761,7 @@ impl ProxyKind {
     }
 
     /// The scheme ureq is given. ureq speaks plain http to a proxy, so an https proxy is handed to
-    /// it as the http proxy [`TlsProxyRelay`] stands in for. ureq's socks5 sends host names to the
+    /// it as the http proxy [`ProxyRelay`] stands in for. ureq's socks5 sends host names to the
     /// proxy to resolve, which is socks5h, and what .NET does for both schemes.
     fn ureq_scheme(self) -> &'static str {
         match self {
@@ -873,8 +862,8 @@ fn proxy_tls_config() -> Arc<rustls::ClientConfig> {
     crate::email::default_tls_config()
 }
 
-/// Keeps a [`TlsProxyRelay`] listening for as long as the agent that uses it lives.
-struct KeepRelay(#[allow(dead_code)] Arc<TlsProxyRelay>);
+/// Keeps a [`ProxyRelay`] listening for as long as an agent that uses it lives.
+struct KeepRelay(#[allow(dead_code)] Arc<ProxyRelay>);
 
 impl ureq::Middleware for KeepRelay {
     fn handle(&self, request: ureq::Request, next: ureq::MiddlewareNext) -> Result<ureq::Response, ureq::Error> {
@@ -882,32 +871,43 @@ impl ureq::Middleware for KeepRelay {
     }
 }
 
-/// An agent for one request and the relay its https proxy goes through, if any.
+/// An agent for a request, and the relay its http or https proxy is reached through, if any.
+#[derive(Clone)]
 struct Client {
     agent: ureq::Agent,
-    relay: Option<Arc<TlsProxyRelay>>,
+    relay: Option<Arc<ProxyRelay>>,
+}
+
+impl Client {
+    /// The `Proxy-Authorization` a plain http request carries to the relay: ureq sends it itself only on a CONNECT.
+    fn relay_authorization(&self) -> Option<String> {
+        self.relay.as_ref().map(|relay| relay.authorization())
+    }
 }
 
 /// The agent for a request. Agents are kept, one per proxy, redirect rule and deadline, so their connection pools
 /// carry a connection from one request to the next (the chunks of one upload, the calls after it), as `HttpClient`
-/// does in the C# app. An https proxy's relay belongs to its agent, so that agent is made for each request.
+/// does in the C# app. A relay lives as long as the agents that use it.
 fn agent(proxy_url: Option<&str>, follow: bool, timeout: Option<Duration>) -> anyhow::Result<Client> {
     type Key = (Option<String>, bool, Option<Duration>);
-    static AGENTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Key, ureq::Agent>>> = std::sync::OnceLock::new();
+    static AGENTS: std::sync::OnceLock<std::sync::Mutex<std::collections::HashMap<Key, Client>>> = std::sync::OnceLock::new();
     let agents = AGENTS.get_or_init(Default::default);
     let key: Key = (proxy_url.map(str::to_string), follow, timeout);
-    if let Some(agent) = agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
-        return Ok(Client { agent: agent.clone(), relay: None });
+    if let Some(client) = agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner).get(&key) {
+        return Ok(client.clone());
     }
     let client = new_agent(proxy_url, follow, timeout)?;
-    if client.relay.is_none() {
-        let mut agents = agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
-        // A few kinds of request at most; the bound only guards against an unexpected mix of deadlines.
-        if agents.len() >= 32 {
-            agents.clear();
-        }
-        agents.insert(key, client.agent.clone());
+    #[cfg(test)]
+    if client.relay.as_ref().is_some_and(|_| tests::PROXY_TLS.with(|c| c.borrow().is_some())) {
+        // A test's own certificate authority is for that test's relay only.
+        return Ok(client);
     }
+    let mut agents = agents.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    // A few kinds of request at most; the bound only guards against an unexpected mix of deadlines.
+    if agents.len() >= 32 {
+        agents.clear();
+    }
+    agents.insert(key, client.clone());
     Ok(client)
 }
 
@@ -921,259 +921,34 @@ fn new_agent(proxy_url: Option<&str>, follow: bool, timeout: Option<Duration>) -
         // `send` follows the redirect chain itself when a proxy is configured.
         builder = builder.redirects(0);
     }
-    let Some(ClientProxy { kind, mut url, credentials, host, port, resolver }) = proxy_url.map(client_proxy).transpose()?.flatten() else {
+    let Some(ClientProxy { kind, url, credentials, host, port, resolver }) = proxy_url.map(client_proxy).transpose()?.flatten() else {
         return Ok(Client { agent: builder.build(), relay: None });
     };
+    // An http or https proxy is reached through the relay, which answers its 407s: whenever there are credentials
+    // to sign in with, or the logged-on user's for NTLM and Negotiate, and always for TLS to an https proxy.
+    let credentials = credentials.strip_suffix('@').and_then(|c| c.split_once(':')).map(|(u, p)| (u.to_string(), p.to_string()));
+    let relayed = match kind {
+        ProxyKind::Https => true,
+        ProxyKind::Http => credentials.is_some() || crate::sys::NtAuth::AVAILABLE,
+        _ => false,
+    };
+    if relayed {
+        let tls = (kind == ProxyKind::Https).then(proxy_tls_config);
+        let relay = ProxyRelay::start(Upstream { host, port, tls, credentials }, timeout)?;
+        let url = format!("http://sharex:{}@{}", relay.token, relay.address);
+        let proxy = ureq::Proxy::new(&url)?;
+        return Ok(Client { agent: builder.proxy(proxy).middleware(KeepRelay(relay.clone())).build(), relay: Some(relay) });
+    }
     if let Some(resolver) = resolver {
         builder = builder.resolver(resolver);
     }
-    let mut relay = None;
-    if kind == ProxyKind::Https {
-        let started = TlsProxyRelay::start(&host, port, proxy_tls_config(), timeout)?;
-        // The relay is the http proxy ureq talks to; the credentials stay for ureq's CONNECT.
-        url = format!("http://{credentials}{}", started.address);
-        builder = builder.middleware(KeepRelay(started.clone()));
-        relay = Some(started);
-    }
     match ureq::Proxy::new(&url) {
-        Ok(proxy) => Ok(Client { agent: builder.proxy(proxy).build(), relay }),
+        Ok(proxy) => Ok(Client { agent: builder.proxy(proxy).build(), relay: None }),
         Err(e) => {
             log::warn!("upload proxy ignored: {e}, uploading direct");
             Ok(Client { agent: builder.build(), relay: None })
         }
     }
-}
-
-/// An https proxy (`https://`), which ureq 2 cannot reach itself: it speaks plain http to a proxy.
-/// The relay listens on a loopback port that ureq is given as an http proxy, and carries each
-/// connection ureq opens there to the real proxy inside TLS, with the proxy's certificate checked
-/// ([`proxy_tls_config`]). ureq then sends what it sends any http proxy, an absolute-form request
-/// for a plain http target and CONNECT for an https one, as `SocketsHttpHandler` does over its TLS
-/// connection to an https proxy. It stops listening when the agent that holds it is dropped;
-/// connections already open run until either side closes them.
-struct TlsProxyRelay {
-    address: std::net::SocketAddr,
-    closed: Arc<AtomicBool>,
-    /// Why the last connection to the proxy failed, for the error ureq reports without a reason
-    /// (it only sees the relay close the connection).
-    failure: Arc<std::sync::Mutex<Option<String>>>,
-}
-
-impl TlsProxyRelay {
-    fn start(host: &str, port: u16, tls: Arc<rustls::ClientConfig>, timeout: Option<Duration>) -> anyhow::Result<Arc<Self>> {
-        let name = rustls::pki_types::ServerName::try_from(host.to_string())
-            .map_err(|_| anyhow::anyhow!("The https proxy's host name is not valid: {host}"))?;
-        let listener = std::net::TcpListener::bind((std::net::Ipv4Addr::LOCALHOST, 0))?;
-        let address = listener.local_addr()?;
-        let closed = Arc::new(AtomicBool::new(false));
-        let failure = Arc::new(std::sync::Mutex::new(None));
-        let (stop, failed, host) = (closed.clone(), failure.clone(), host.to_string());
-        std::thread::Builder::new().name("upload-proxy-relay".into()).spawn(move || {
-            for local in listener.incoming() {
-                if stop.load(Ordering::SeqCst) {
-                    break;
-                }
-                let local = match local {
-                    Ok(local) => local,
-                    Err(e) if matches!(e.kind(), std::io::ErrorKind::ConnectionAborted | std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::Interrupted) => continue,
-                    Err(_) => break,
-                };
-                let (host, name, tls, failed) = (host.clone(), name.clone(), tls.clone(), failed.clone());
-                let _ = std::thread::Builder::new().name("upload-proxy-relay-conn".into()).spawn(move || {
-                    if let Err(e) = relay_connection(&local, &host, port, name, tls, timeout) {
-                        // Stored before `local` closes, so ureq's error finds it.
-                        *failed.lock().unwrap_or_else(std::sync::PoisonError::into_inner) = Some(e.clone());
-                        log::warn!("upload proxy: {e}");
-                    }
-                    drop(local);
-                });
-            }
-        })?;
-        Ok(Arc::new(Self { address, closed, failure }))
-    }
-
-    fn failure(&self) -> Option<String> {
-        self.failure.lock().unwrap_or_else(std::sync::PoisonError::into_inner).clone()
-    }
-}
-
-impl Drop for TlsProxyRelay {
-    fn drop(&mut self) {
-        self.closed.store(true, Ordering::SeqCst);
-        // Wakes the listener so it sees the flag and stops.
-        let _ = std::net::TcpStream::connect_timeout(&self.address, Duration::from_secs(1));
-    }
-}
-
-/// A TLS failure with the https proxy in words, a refused certificate with the reason
-/// ([`crate::ftp_client::certificate_problem`]).
-fn proxy_tls_message(detail: &str) -> String {
-    let lower = detail.to_ascii_lowercase();
-    match crate::ftp_client::certificate_problem(&lower) {
-        Some(reason) if lower.contains("cert") => format!("The https proxy's certificate was refused because {reason}."),
-        _ => format!("The TLS connection to the https proxy could not be established: {detail}"),
-    }
-}
-
-/// One connection ureq opened to the relay: connects to the proxy, finishes the TLS handshake,
-/// then carries bytes both ways until either side closes.
-fn relay_connection(
-    local: &std::net::TcpStream,
-    host: &str,
-    port: u16,
-    name: rustls::pki_types::ServerName<'static>,
-    tls: Arc<rustls::ClientConfig>,
-    timeout: Option<Duration>,
-) -> Result<(), String> {
-    let addresses: Vec<_> = (host, port).to_socket_addrs().map_err(|e| format!("Could not resolve the https proxy {host}: {e}"))?.collect();
-    let mut remote = Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no address"));
-    for address in addresses {
-        remote = match timeout {
-            Some(timeout) => std::net::TcpStream::connect_timeout(&address, timeout),
-            None => std::net::TcpStream::connect(address),
-        };
-        if remote.is_ok() {
-            break;
-        }
-    }
-    let remote = remote.map_err(|e| format!("Could not connect to the https proxy: {e}"))?;
-    let _ = remote.set_nodelay(true);
-    let _ = local.set_nodelay(true);
-    let mut connection = rustls::ClientConnection::new(tls, name).map_err(|e| proxy_tls_message(&e.to_string()))?;
-    // A proxy that accepts and never answers does not hold the request past its deadline.
-    let _ = remote.set_read_timeout(timeout);
-    while connection.is_handshaking() {
-        connection.complete_io(&mut &remote).map_err(|e| proxy_tls_message(&e.to_string()))?;
-    }
-    let _ = remote.set_read_timeout(None);
-    let connection = std::sync::Mutex::new(connection);
-    let writing = std::sync::Mutex::new(());
-    std::thread::scope(|scope| {
-        scope.spawn(|| relay_up(local, &remote, &connection, &writing));
-        relay_down(local, &remote, &connection, &writing);
-    });
-    Ok(())
-}
-
-fn lock<T>(mutex: &std::sync::Mutex<T>) -> std::sync::MutexGuard<'_, T> {
-    mutex.lock().unwrap_or_else(std::sync::PoisonError::into_inner)
-}
-
-/// Hands plaintext to the TLS connection and writes the records it makes. The writing lock is held
-/// from encrypting to the last byte written, so records leave in order; the connection's lock only
-/// while encrypting, so the other direction keeps reading while a write waits on the proxy.
-fn send_tls(
-    remote: &std::net::TcpStream,
-    connection: &std::sync::Mutex<rustls::ClientConnection>,
-    writing: &std::sync::Mutex<()>,
-    give: impl FnOnce(&mut rustls::ClientConnection) -> std::io::Result<()>,
-) -> std::io::Result<()> {
-    use std::io::Write;
-    let _in_order = lock(writing);
-    let mut records = Vec::new();
-    {
-        let mut connection = lock(connection);
-        give(&mut connection)?;
-        while connection.wants_write() {
-            connection.write_tls(&mut records)?;
-        }
-    }
-    let mut remote = remote;
-    remote.write_all(&records)
-}
-
-/// ureq to the proxy: plaintext from ureq goes out encrypted. When ureq closes its side, the proxy
-/// hears `close_notify` and the end of the stream.
-fn relay_up(
-    local: &std::net::TcpStream,
-    remote: &std::net::TcpStream,
-    connection: &std::sync::Mutex<rustls::ClientConnection>,
-    writing: &std::sync::Mutex<()>,
-) {
-    use std::io::Write;
-    let mut local = local;
-    let mut buffer = vec![0u8; 16 * 1024];
-    loop {
-        let n = match local.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-        if send_tls(remote, connection, writing, |c| c.writer().write_all(&buffer[..n])).is_err() {
-            // The proxy stopped reading, often after answering early (a 407 to a large body): its
-            // answer is still for the other direction to read, so its side stays open.
-            return;
-        }
-    }
-    let _ = send_tls(remote, connection, writing, |c| {
-        c.send_close_notify();
-        Ok(())
-    });
-    // ureq is done with the connection (it never half-closes), so the proxy's side ends too, even
-    // when the proxy does not close after `close_notify`.
-    let _ = remote.shutdown(std::net::Shutdown::Both);
-}
-
-/// The proxy to ureq: records from the proxy are decrypted and the plaintext written to ureq,
-/// outside the connection's lock. When the proxy closes, ureq's connection closes too.
-fn relay_down(
-    local: &std::net::TcpStream,
-    remote: &std::net::TcpStream,
-    connection: &std::sync::Mutex<rustls::ClientConnection>,
-    writing: &std::sync::Mutex<()>,
-) {
-    use std::io::Write;
-    let (mut local_writer, mut remote_reader) = (local, remote);
-    let mut buffer = vec![0u8; 32 * 1024];
-    let mut plaintext = Vec::new();
-    loop {
-        let n = match remote_reader.read(&mut buffer) {
-            Ok(0) | Err(_) => break,
-            Ok(n) => n,
-        };
-        // `closed`: the proxy sent `close_notify`; `failed`: the TLS stream broke. Either way the
-        // plaintext already decrypted still goes to ureq.
-        let (mut closed, mut failed) = (false, false);
-        let wants_write = {
-            let mut connection = lock(connection);
-            let mut incoming = &buffer[..n];
-            while !incoming.is_empty() && !closed && !failed {
-                if !matches!(connection.read_tls(&mut incoming), Ok(1..)) || connection.process_new_packets().is_err() {
-                    failed = true;
-                    break;
-                }
-                let mut chunk = [0u8; 16 * 1024];
-                loop {
-                    match connection.reader().read(&mut chunk) {
-                        Ok(0) => {
-                            closed = true;
-                            break;
-                        }
-                        Ok(k) => plaintext.extend_from_slice(&chunk[..k]),
-                        Err(e) if e.kind() == std::io::ErrorKind::WouldBlock => break,
-                        Err(_) => {
-                            failed = true;
-                            break;
-                        }
-                    }
-                }
-            }
-            connection.wants_write()
-        };
-        if !plaintext.is_empty() {
-            if local_writer.write_all(&plaintext).is_err() {
-                break;
-            }
-            plaintext.clear();
-        }
-        if closed || failed {
-            break;
-        }
-        if wants_write && send_tls(remote, connection, writing, |_| Ok(())).is_err() {
-            break;
-        }
-    }
-    let _ = local.shutdown(std::net::Shutdown::Both);
-    let _ = remote.shutdown(std::net::Shutdown::Both);
 }
 
 fn is_http(address: &str) -> bool {
@@ -1240,6 +1015,10 @@ pub fn send_with_timeout(job: &Job, method: Method, url: &str, headers: &[(Strin
 fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)], body: Body, follow: bool, timeout: Option<Duration>) -> anyhow::Result<ResponseInfo> {
     let proxy_url = job.proxy.as_ref().and_then(|p| p.url_for(url));
     let client = agent(proxy_url.as_deref(), follow, timeout)?;
+    if let Some(relay) = &client.relay {
+        // An earlier request's failure is not this one's.
+        relay.take_failure();
+    }
     let mut request = client.agent.request(method.as_str(), url);
     let mut cookie_header = None;
     for (k, v) in headers {
@@ -1252,11 +1031,10 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
     if let Some(c) = cookie_header {
         request = request.set("Cookie", &c);
     }
-    // ureq authenticates to an http proxy itself only when tunneling https; a plain http request
-    // through it needs the header on the request (`WebProxy` credentials cover both). It goes on
-    // this hop only — `send` follows the redirect chain, so a later hop never carries another
-    // hop's proxy credentials to its target.
-    if is_http(url) && let Some(auth) = proxy_url.as_deref().and_then(proxy_authorization) {
+    // ureq sends the relay's token itself only on a CONNECT; a plain http request through the relay carries it on
+    // the request. It goes on this hop only: `send` follows the redirect chain, so a later hop never carries it to
+    // its target.
+    if is_http(url) && let Some(auth) = client.relay_authorization() {
         request = request.set("Proxy-Authorization", &auth);
     }
     let make = |inner: Box<dyn Read + Send>, length: u64, counted: (u64, u64)| ProgressReader::new(inner.take(length), job, counted);
@@ -1310,7 +1088,7 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
                 anyhow::bail!("cancelled");
             }
             // ureq only saw the relay close the connection; the relay knows why.
-            if let Some(failure) = client.relay.as_ref().and_then(|relay| relay.failure()) {
+            if let Some(failure) = client.relay.as_ref().and_then(|relay| relay.take_failure()) {
                 anyhow::bail!(failure);
             }
             return Err(e.into());
@@ -1335,13 +1113,18 @@ fn send_once(job: &Job, method: Method, url: &str, headers: &[(String, String)],
     Ok(ResponseInfo { text, bytes, ..info })
 }
 
-/// A request of the download helpers, through the job's proxy for this URL. ureq follows redirects here. It does not
-/// add the manual `Proxy-Authorization` header that `send` adds on plain http hops, because ureq's own redirect loop
-/// would carry it to the next target: an authenticated proxy with a plain http download is a known gap, and https
-/// downloads authenticate in the CONNECT request as usual.
+/// A request of the download helpers, through the job's proxy for this URL. ureq follows redirects here, through the
+/// same proxy. A plain http download carries the relay's token as `send` does; ureq's redirect loop keeps it on
+/// later hops, so an https hop sends it inside its tunnel to that server. It opens nothing there: the relay listens
+/// on this computer's loopback only, and the proxy's real credentials are added by the relay alone.
 fn download_request(job: &Job, method: &str, url: &str) -> anyhow::Result<ureq::Request> {
     let proxy_url = job.proxy.as_ref().and_then(|p| p.url_for(url));
-    Ok(agent(proxy_url.as_deref(), true, None)?.agent.request(method, url))
+    let client = agent(proxy_url.as_deref(), true, None)?;
+    let mut request = client.agent.request(method, url);
+    if is_http(url) && let Some(auth) = client.relay_authorization() {
+        request = request.set("Proxy-Authorization", &auth);
+    }
+    Ok(request)
 }
 
 const HEAD_TIMEOUT: Duration = Duration::from_secs(100);
@@ -1490,6 +1273,23 @@ pub fn error_chain(error: &anyhow::Error) -> String {
     out
 }
 
+/// The error line of an [`error_report`], without its request URL, headers, response body or trace, or the first
+/// line of any other error text. Log [`log_line`] instead: a transport error's text starts with the request URL.
+pub fn error_message(report: &str) -> &str {
+    let mut lines = report.lines();
+    match lines.next() {
+        Some(first) if first == tr(s::Uploader_Error_message) => lines.next().unwrap_or(""),
+        first => first.unwrap_or(""),
+    }
+}
+
+/// An error report or error text as one log line: its [`error_message`] with every URL cut to its host. The full
+/// report holds the request URL (a key in the query string, a token in the path), response headers and body, and the
+/// log file ends up in bug reports.
+pub fn log_line(error: &str) -> String {
+    url::redact_urls(error_message(error))
+}
+
 /// The error report of a failed request (`ProcessError`). `trace` is the Stack trace section, see [`error_chain`].
 pub fn error_report(error: &str, request_url: &str, response: Option<&ResponseInfo>, trace: &str) -> String {
     let mut out = format!("{}\n{error}\n", tr(s::Uploader_Error_message));
@@ -1521,7 +1321,7 @@ pub fn request(job: &Job, errors: &mut Vec<String>, method: Method, url: &str, h
         Ok(r) => {
             let message = format!("Response status code does not indicate success: {} ({}).", r.status, r.status_text);
             errors.push(error_report(&message, url, Some(&r), &message));
-            log::warn!("upload error: {} {}", r.status, url::remove_query(url));
+            log::warn!("upload error: {} {}", r.status, url::redact_url(url));
             Some(r)
         }
         Err(e) => {
@@ -1540,6 +1340,25 @@ mod tests {
     thread_local! {
         /// The roots [`proxy_tls_config`] gives on this test's thread instead of the web roots.
         pub(super) static PROXY_TLS: std::cell::RefCell<Option<Arc<rustls::ClientConfig>>> = const { std::cell::RefCell::new(None) };
+    }
+
+    #[test]
+    fn error_message_leaves_out_the_request_url_headers_and_body() {
+        let r = ResponseInfo {
+            status: 400,
+            status_text: "Bad Request".into(),
+            headers: vec![("Set-Cookie".into(), "session=SECRET-COOKIE".into())],
+            text: "SECRET-BODY".into(),
+            ..Default::default()
+        };
+        let report = error_report("Response status code does not indicate success: 400 (Bad Request).", "https://x.test/?key=SECRET-KEY", Some(&r), "trace");
+        let line = error_message(&report);
+        assert_eq!(line, "Response status code does not indicate success: 400 (Bad Request).");
+        assert_eq!(error_message("plain error\nsecond line"), "plain error");
+        assert_eq!(error_message(""), "");
+        let transport = error_report("https://x.test/?key=SECRET-KEY: Connection Failed", "https://x.test/?key=SECRET-KEY", None, "");
+        assert_eq!(log_line(&transport), "https://x.test/... Connection Failed");
+        assert_eq!(log_line(&report), "Response status code does not indicate success: 400 (Bad Request).");
     }
 
     #[test]
@@ -1836,20 +1655,6 @@ mod tests {
     }
 
     #[test]
-    fn proxy_authorization_covers_http_only() {
-        assert_eq!(proxy_authorization("http://user:pass@proxy:8080").as_deref(), Some("basic dXNlcjpwYXNz"));
-        // Without a scheme ureq treats the proxy as http, and a username alone still authenticates.
-        assert_eq!(proxy_authorization("user:pass@proxy:8080").as_deref(), Some("basic dXNlcjpwYXNz"));
-        assert_eq!(proxy_authorization("http://user:@[2001:db8::1]:8080").as_deref(), Some("basic dXNlcjo="));
-        // An https proxy hears the same requests inside TLS.
-        assert_eq!(proxy_authorization("https://user:pass@proxy:443").as_deref(), Some("basic dXNlcjpwYXNz"));
-        // No credentials to send, and socks proxies authenticate in their handshake instead.
-        assert_eq!(proxy_authorization("http://proxy:8080"), None);
-        assert_eq!(proxy_authorization("socks5://user:pass@proxy:1080"), None);
-        assert_eq!(proxy_authorization("socks5h://user:pass@proxy:1080"), None);
-    }
-
-    #[test]
     fn proxy_kinds_are_the_schemes_dotnet_takes() {
         for (scheme, kind) in [
             (None, ProxyKind::Http),
@@ -1935,9 +1740,10 @@ mod tests {
     }
 
     /// An https proxy on 127.0.0.1 with its own certificate: answers each request it reads with the
-    /// request line it got. Returns its port, a client config that trusts it (the web roots do not)
-    /// and what it received.
-    fn tls_proxy(answers: usize) -> (u16, Arc<rustls::ClientConfig>, Arc<std::sync::Mutex<Vec<String>>>) {
+    /// request line it got, or with a 407 asking for Basic when `ask` is set and the request has no
+    /// credentials. Returns its port, a client config that trusts it (the web roots do not) and what
+    /// it received.
+    fn tls_proxy(answers: usize, ask: bool) -> (u16, Arc<rustls::ClientConfig>, Arc<std::sync::Mutex<Vec<String>>>) {
         use std::io::{BufRead, Write};
         let mut params = rcgen::CertificateParams::new(Vec::new()).unwrap();
         params.subject_alt_names = vec![rcgen::SanType::IpAddress("127.0.0.1".parse().unwrap())];
@@ -1988,6 +1794,12 @@ mod tests {
                 }
                 let first = head.lines().next().unwrap_or("").to_string();
                 store.lock().unwrap().push(format!("{head}{}", String::from_utf8_lossy(&body)));
+                if ask && !head.to_ascii_lowercase().contains("proxy-authorization:") {
+                    let _ = write!(tls, "HTTP/1.1 407 Proxy Authentication Required\r\nProxy-Authenticate: Basic realm=\"rig\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                    tls.conn.send_close_notify();
+                    let _ = tls.flush();
+                    continue;
+                }
                 let _ = write!(tls, "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{first}", first.len());
                 tls.conn.send_close_notify();
                 let _ = tls.flush();
@@ -2003,40 +1815,42 @@ mod tests {
 
     #[test]
     fn https_proxy_carries_the_request_inside_tls() {
-        let (port, trust, received) = tls_proxy(2);
+        let (port, trust, received) = tls_proxy(3, true);
         PROXY_TLS.with(|c| *c.borrow_mut() = Some(trust));
         let job = https_proxy_job(port, "user", "pass");
         // 192.0.2.1 is a documentation address: the proxy answers, so it is never reached.
         let response = send(&job, Method::Post, "http://192.0.2.1:9/upload", &[], Body::Bytes(b"hello".to_vec(), Some("text/plain".into()))).unwrap();
         assert_eq!(response.status, 200);
-        // As through an http proxy: the target in absolute form, the proxy's credentials, the body.
+        // As through an http proxy: the target in absolute form, the body; the proxy's credentials after its 407.
         assert_eq!(response.text, "POST http://192.0.2.1:9/upload HTTP/1.1");
-        let request = received.lock().unwrap()[0].clone();
-        assert!(request.to_ascii_lowercase().contains("proxy-authorization: basic dxnlcjpwyxnz"), "{request}");
-        assert!(request.ends_with("\r\n\r\nhello"), "{request}");
-        // A second request gets its own connection through its own relay.
+        let requests = received.lock().unwrap().clone();
+        assert!(!requests[0].to_ascii_lowercase().contains("proxy-authorization"), "{}", requests[0]);
+        assert!(requests[1].contains("Proxy-Authorization: Basic dXNlcjpwYXNz"), "{}", requests[1]);
+        assert!(requests.iter().take(2).all(|r| r.ends_with("\r\n\r\nhello")), "{requests:?}");
+        // A second request gets its own connection, with Basic up front now that it worked.
         let response = send(&job, Method::Get, "http://192.0.2.1:9/second", &[], Body::None).unwrap();
         assert_eq!(response.text, "GET http://192.0.2.1:9/second HTTP/1.1");
+        assert!(received.lock().unwrap()[2].contains("Proxy-Authorization: Basic dXNlcjpwYXNz"));
         PROXY_TLS.with(|c| *c.borrow_mut() = None);
     }
 
     #[test]
     fn https_proxy_tunnels_https_targets_with_connect() {
-        let (port, trust, received) = tls_proxy(1);
+        let (port, trust, received) = tls_proxy(2, true);
         PROXY_TLS.with(|c| *c.borrow_mut() = Some(trust));
         let job = https_proxy_job(port, "user", "pass");
         // The fake proxy answers CONNECT with a body instead of a tunnel, so the request fails after it.
         let _ = send(&job, Method::Get, "https://upload.example.com/x", &[], Body::None);
-        let request = received.lock().unwrap().first().cloned().unwrap_or_default();
-        assert!(request.starts_with("CONNECT upload.example.com:443 HTTP/1.1"), "{request}");
-        assert!(request.to_ascii_lowercase().contains("proxy-authorization: basic dxnlcjpwyxnz"), "{request}");
+        let requests = received.lock().unwrap().clone();
+        assert!(requests.iter().all(|r| r.starts_with("CONNECT upload.example.com:443 HTTP/1.1")), "{requests:?}");
+        assert!(requests[1].contains("Proxy-Authorization: Basic dXNlcjpwYXNz"), "{requests:?}");
         PROXY_TLS.with(|c| *c.borrow_mut() = None);
     }
 
     #[test]
     fn https_proxy_with_an_unknown_certificate_fails_and_says_why() {
         // The web roots do not know the proxy's certificate: the request fails, it never goes direct.
-        let (port, _, received) = tls_proxy(1);
+        let (port, _, received) = tls_proxy(1, false);
         let job = https_proxy_job(port, "", "");
         let error = send(&job, Method::Get, "http://192.0.2.1:9/x", &[], Body::None).unwrap_err().to_string();
         assert!(error.starts_with("The https proxy's certificate was refused because"), "{error}");

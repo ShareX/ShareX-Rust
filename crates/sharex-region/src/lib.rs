@@ -13,7 +13,7 @@ pub mod selection;
 mod transparent;
 
 pub use transparent::select_transparent_region;
-pub use overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_displays, match_monitors, overlay_bounds, overlay_open_order, overlay_style, overlay_takes_keys, overlay_window_kind, overlay_window_options, session_is_wayland, OverlayStyle};
+pub use overlay::{displays_are_x_screens, image_scale, layer_shell_unsupported, match_monitors, overlay_bounds, overlay_open_order, overlay_style, overlay_takes_keys, overlay_window_options, session_is_wayland, OverlayStyle};
 
 use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners, CursorStyle,
@@ -26,7 +26,7 @@ use image::RgbaImage;
 use paint::{Frame, Mapping, Overlay};
 use selection::{CaptureRegion, MagnifierChange, PointD, RectD, RegionShape, ResizeNode};
 use sharex_annotate::{Changes, Editor, EditorOptions, EditorTool, Modifiers, PressResult, Rgba8, ToolbarItemOptions};
-use sharex_capture::{MonitorInfo, PixelRect, Screenshot, WindowInfo};
+use sharex_capture::{MonitorInfo, PixelRect, Screenshot, WindowInfo, WindowKind};
 use sharex_editor::annotation_canvas::{self, DoubleClick, HoverOutline};
 use sharex_editor::annotation_layers::{AnnotationLayers, EffectTextures, LayerTarget};
 use sharex_editor::surface::{self, ImageTile};
@@ -72,6 +72,9 @@ pub struct RegionOptions {
     /// `EnableAnnotations`: false hides the annotation tools (custom region selection).
     pub enable_annotations: bool,
     pub detect_windows: bool,
+    /// `DetectControls`: the controls inside windows (buttons, text areas) can be selected by hovering too, not only
+    /// windows and their client areas.
+    pub detect_controls: bool,
     /// `BackgroundDimStrength`, percent.
     pub background_dim_strength: u8,
     pub dim_all_except_selection: bool,
@@ -122,6 +125,7 @@ impl Default for RegionOptions {
             allow_multiple_regions: false,
             enable_annotations: true,
             detect_windows: true,
+            detect_controls: true,
             background_dim_strength: 20,
             dim_all_except_selection: false,
             action_right_click: RegionAction::RemoveShapeCancelCapture,
@@ -203,18 +207,7 @@ pub enum RegionResult {
         /// selected by clicking it (`AvaloniaRegionCaptureResult.WindowHandle`), for its transparent capture.
         window_handle: Option<u64>,
     },
-    /// The color under the pointer, from [`pick_color`].
-    Color(Rgba8),
     Cancelled,
-}
-
-/// What a click picks a color for.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum ColorPick {
-    /// The whole capture is a screen color picker ([`pick_color`]).
-    Finish,
-    /// The toolbar color picker's screen color picker button, for this color popup.
-    Popup(Popup),
 }
 
 /// Called once with the result and the options as they ended, so the host can keep what the user changed (the
@@ -311,7 +304,8 @@ pub struct RegionCapture {
     toolbar_layout: ToolbarLayout,
     color_picker: Option<toolbar::OpenColorPicker>,
     font_picker: Option<toolbar::OpenFontPicker>,
-    color_pick: Option<ColorPick>,
+    /// The toolbar color picker's screen color picker button was pressed: a click picks the color for this popup.
+    color_pick: Option<Popup>,
     /// The classic ruler ([`classic_ruler`]): the selection is measured and never captured.
     ruler: bool,
 }
@@ -541,25 +535,15 @@ impl RegionCapture {
         let screen = bounds.offset(self.origin.0, self.origin.1);
         let window = if include_window_info { self.find_window_info(screen) } else { None };
         let window_handle = (include_window_info && shapes.len() == 1 && shapes[0].is_rectangle())
-            .then_some(self.selected_window.as_ref())
-            .flatten()
-            .filter(|w| w.bounds == screen && w.handle != 0)
-            .map(|w| w.handle);
+            .then(|| selected_window_handle(self.selected_window.as_ref(), screen))
+            .flatten();
         let regions = rects.iter().map(|r| r.offset(self.origin.0, self.origin.1)).collect();
         self.finish(RegionResult::Captured { image, rect: screen, regions, window, window_handle }, cx);
     }
 
-    /// `FindTopLevelWindowInfo`: the selected window, else the window under the pointer (the clicked one), else the
-    /// one under the selection's center.
     fn find_window_info(&self, screen: PixelRect) -> Option<WindowInfo> {
-        if let Some(w) = &self.selected_window {
-            return Some(w.clone());
-        }
-        let mut p = (self.last_pointer.0 as i32 + self.origin.0, self.last_pointer.1 as i32 + self.origin.1);
-        if !screen.contains(p.0, p.1) {
-            p = (screen.x + screen.width as i32 / 2, screen.y + screen.height as i32 / 2);
-        }
-        self.windows.iter().find(|w| w.bounds.contains(p.0, p.1)).cloned()
+        let pointer = (self.last_pointer.0 as i32 + self.origin.0, self.last_pointer.1 as i32 + self.origin.1);
+        top_level_window_info(self.selected_window.as_ref(), &self.windows, pointer, screen)
     }
 
     fn selected_regions(&self) -> Vec<CaptureRegion> {
@@ -1251,17 +1235,12 @@ impl RegionCapture {
     }
 
     /// Ends picking a color: `None` cancels.
-    fn end_color_pick(&mut self, pick: ColorPick, color: Option<Rgba8>, window: &mut Window, cx: &mut Context<Self>) {
+    fn end_color_pick(&mut self, which: Popup, color: Option<Rgba8>, window: &mut Window, cx: &mut Context<Self>) {
         self.color_pick = None;
-        match (pick, color) {
-            (ColorPick::Finish, Some(c)) => self.finish(RegionResult::Color(c), cx),
-            (ColorPick::Finish, None) => self.cancel(cx),
-            (ColorPick::Popup(which), Some(c)) => {
-                sharex_ui::color_picker::add_recent_color(c, cx);
-                let changes = toolbar::apply_color(self, which, c, None);
-                self.apply(changes, window, cx);
-            }
-            (ColorPick::Popup(_), None) => {}
+        if let Some(c) = color {
+            sharex_ui::color_picker::add_recent_color(c, cx);
+            let changes = toolbar::apply_color(self, which, c, None);
+            self.apply(changes, window, cx);
         }
         cx.notify();
     }
@@ -1442,6 +1421,8 @@ impl RegionCapture {
 
         // `RegionCaptureWindow`: the crosshair, the open hand over a resize node and the closed hand while moving or
         // resizing the selection.
+        // A hit test over every annotation: once per frame.
+        let hovered = self.annotation_hover();
         let cursor = if self.color_pick.is_some() {
             CursorStyle::Crosshair
         } else if self.region_tool {
@@ -1453,9 +1434,9 @@ impl RegionCapture {
         } else {
             let to_window = |p: sharex_annotate::Point| map.point((p.x as f64, p.y as f64));
             let over_handle = self.cursor.is_some_and(|c| annotation_canvas::handle_at(&self.editor, map.point(c), to_window).is_some());
-            annotation_canvas::canvas_cursor(&self.editor, over_handle, self.annotation_hover().is_some())
+            annotation_canvas::canvas_cursor(&self.editor, over_handle, hovered.is_some())
         };
-        let hover = self.annotation_hover().and_then(|i| HoverOutline::of(&self.editor, i, 1.0 / s, |p| map.point((p.x as f64, p.y as f64))));
+        let hover = hovered.and_then(|i| HoverOutline::of(&self.editor, i, 1.0 / s, |p| map.point((p.x as f64, p.y as f64))));
 
         let tool_region = self.editor.region_rect().map(|(tool, r)| {
             (tool, Bounds::from_corners(map.point((r.left as f64, r.top as f64)), map.point((r.right as f64, r.bottom as f64))))
@@ -1508,7 +1489,7 @@ impl ToolbarHost for RegionCapture {
 
     /// Picks from the frozen screenshot this capture already shows.
     fn pick_screen_color(&mut self, which: Popup, _window: &mut Window, cx: &mut Context<Self>) {
-        self.color_pick = Some(ColorPick::Popup(which));
+        self.color_pick = Some(which);
         cx.notify();
     }
 
@@ -2016,16 +1997,7 @@ const TOOLBAR_BUTTON_SIZE_MAX: u32 = 96;
 
 /// Starts Region Capture on every monitor. `done` receives the result after the windows close.
 pub fn start(screenshot: Screenshot, options: RegionOptions, editor_options: EditorOptions, cx: &mut App, done: impl FnOnce(RegionResult, &RegionOptions, &mut App) + 'static) -> anyhow::Result<()> {
-    start_with(screenshot, options, editor_options, None, false, cx, done)
-}
-
-/// A screen color picker over the frozen screen (`ScreenColorPickerWindow`): the magnifier and the color under the
-/// pointer follow the mouse; a left click or Enter picks the color, right click or Escape cancels.
-pub fn pick_color(screenshot: Screenshot, cx: &mut App, done: impl FnOnce(Option<Rgba8>, &mut App) + 'static) -> anyhow::Result<()> {
-    let options = RegionOptions { detect_windows: false, background_dim_strength: 0, show_info: true, show_magnifier: true, show_center_crosshair: false, enable_annotations: false, ..RegionOptions::default() };
-    start_with(screenshot, options, EditorOptions::default(), Some(ColorPick::Finish), false, cx, move |result, _, cx| {
-        done(if let RegionResult::Color(c) = result { Some(c) } else { None }, cx)
-    })
+    start_with(screenshot, options, editor_options, false, cx, done)
 }
 
 /// The classic ruler over the frozen screen (`ClassicRulerWindow`, the ShareX 21 ruler), with Region Capture's
@@ -2046,7 +2018,36 @@ pub fn classic_ruler(screenshot: Screenshot, options: RegionOptions, cx: &mut Ap
         last_regions: Vec::new(),
         ..options
     };
-    start_with(screenshot, options, EditorOptions::default(), None, true, cx, |_, _, _| {})
+    start_with(screenshot, options, EditorOptions::default(), true, cx, |_, _, _| {})
+}
+
+/// The rectangles hovering can select: the capture's window list, without the controls inside windows unless
+/// `detect_controls` (`WindowsRectangleList.IncludeChildWindows`).
+fn hover_targets(mut windows: Vec<WindowInfo>, detect_controls: bool) -> Vec<WindowInfo> {
+    if !detect_controls {
+        windows.retain(|w| w.kind != WindowKind::Control);
+    }
+    windows
+}
+
+/// `FindTopLevelWindowInfo`: the window the capture is named after (`%t`, the process). The selected rectangle when it
+/// is a window, else the window under the pointer (the clicked one), else the one under the selection's center. A
+/// client area or a control never names it: they fall through to the window around them.
+fn top_level_window_info(selected: Option<&WindowInfo>, windows: &[WindowInfo], pointer: (i32, i32), screen: PixelRect) -> Option<WindowInfo> {
+    if let Some(w) = selected.filter(|w| w.kind.is_window()) {
+        return Some(w.clone());
+    }
+    let mut p = pointer;
+    if !screen.contains(p.0, p.1) {
+        p = (screen.x + screen.width as i32 / 2, screen.y + screen.height as i32 / 2);
+    }
+    windows.iter().find(|w| w.kind.is_window() && w.bounds.contains(p.0, p.1)).cloned()
+}
+
+/// The result's `windowHandle`: the selected rectangle's handle when it is a window and the capture is exactly its
+/// bounds. A client area or a control gives none, as in C# (`_selectedCandidate is { IsWindow: true }`).
+fn selected_window_handle(selected: Option<&WindowInfo>, screen: PixelRect) -> Option<u64> {
+    selected.filter(|w| w.kind.is_window() && w.bounds == screen && w.handle != 0).map(|w| w.handle)
 }
 
 /// `RegionCaptureOptions.InputDelay`.
@@ -2056,7 +2057,6 @@ fn start_with(
     screenshot: Screenshot,
     options: RegionOptions,
     editor_options: EditorOptions,
-    color_pick: Option<ColorPick>,
     ruler: bool,
     cx: &mut App,
     done: impl FnOnce(RegionResult, &RegionOptions, &mut App) + 'static,
@@ -2064,6 +2064,7 @@ fn start_with(
     // The pointer as the capture read it (Hyprland), else as the platform tells it now; read once.
     let pointer = screenshot.pointer();
     let Screenshot { image, origin, mut monitors, windows, .. } = screenshot;
+    let windows = hover_targets(windows, options.detect_controls);
     overlay::monitors_in_gpui_units(&mut monitors, cx);
     let tiles = surface::tiles(&image);
     sharex_capture::profile::mark("region: tiles");
@@ -2131,7 +2132,7 @@ fn start_with(
             toolbar_layout,
             color_picker: None,
             font_picker: None,
-            color_pick,
+            color_pick: None,
             ruler,
         };
         if let Some(c) = cursor {
@@ -2380,5 +2381,110 @@ impl RegionCapture {
             })
             .into_any_element(),
         )
+    }
+}
+
+#[cfg(test)]
+mod hover_target_tests {
+    use super::hover_targets;
+    use sharex_capture::{PixelRect, WindowInfo, WindowKind};
+
+    fn info(title: &str, control: bool) -> WindowInfo {
+        let kind = if control { WindowKind::Control } else { WindowKind::Window };
+        WindowInfo { title: title.into(), app_name: String::new(), pid: 1, bounds: PixelRect { x: 0, y: 0, width: 100, height: 100 }, handle: 1, kind }
+    }
+
+    fn titles(list: &[WindowInfo]) -> Vec<&str> {
+        list.iter().map(|w| w.title.as_str()).collect()
+    }
+
+    #[test]
+    fn controls_are_hover_targets_only_when_detected() {
+        // Topmost first, as the capture lists them: a control, the client area, the window.
+        let list = vec![info("Text area", true), info("Notepad client", false), info("Notepad", false)];
+        assert_eq!(titles(&hover_targets(list.clone(), true)), ["Text area", "Notepad client", "Notepad"]);
+        assert_eq!(titles(&hover_targets(list, false)), ["Notepad client", "Notepad"]);
+    }
+}
+
+#[cfg(test)]
+mod window_info_tests {
+    //! Which window names a capture and gives its handle, as C#'s `FindTopLevelWindowInfo` and `windowHandle` do
+    //! (#1780): only a rectangle with `IsWindow`, never a client area or a control.
+    use super::{selected_window_handle, top_level_window_info};
+    use sharex_capture::{PixelRect, WindowInfo, WindowKind};
+
+    const WINDOW: PixelRect = PixelRect { x: 100, y: 100, width: 400, height: 300 };
+    const CLIENT: PixelRect = PixelRect { x: 108, y: 131, width: 384, height: 261 };
+    const BUTTON: PixelRect = PixelRect { x: 400, y: 350, width: 80, height: 30 };
+    const OTHER: PixelRect = PixelRect { x: 600, y: 100, width: 300, height: 300 };
+
+    fn rect(title: &str, bounds: PixelRect, handle: u64, kind: WindowKind) -> WindowInfo {
+        WindowInfo { title: title.into(), app_name: String::new(), pid: 7, bounds, handle, kind }
+    }
+
+    /// Topmost first, as Windows lists them: the dialog's OK button, its client area, the dialog, then another window.
+    fn list() -> Vec<WindowInfo> {
+        vec![
+            rect("OK", BUTTON, 20, WindowKind::Control),
+            rect("Dialog", CLIENT, 10, WindowKind::ClientArea),
+            rect("Dialog", WINDOW, 10, WindowKind::Window),
+            rect("Other", OTHER, 30, WindowKind::Window),
+        ]
+    }
+
+    fn center(r: PixelRect) -> (i32, i32) {
+        (r.x + r.width as i32 / 2, r.y + r.height as i32 / 2)
+    }
+
+    fn named(selected: Option<&WindowInfo>, pointer: (i32, i32), screen: PixelRect) -> Option<(String, WindowKind, u64)> {
+        top_level_window_info(selected, &list(), pointer, screen).map(|w| (w.title, w.kind, w.handle))
+    }
+
+    fn dialog() -> Option<(String, WindowKind, u64)> {
+        Some(("Dialog".into(), WindowKind::Window, 10))
+    }
+
+    #[test]
+    fn a_selected_window_names_the_capture_and_gives_its_handle() {
+        let window = &list()[2];
+        assert_eq!(named(Some(window), center(WINDOW), WINDOW), dialog());
+        assert_eq!(selected_window_handle(Some(window), WINDOW), Some(10));
+    }
+
+    #[test]
+    fn a_selected_client_area_is_named_after_its_window_without_a_handle() {
+        let client = &list()[1];
+        assert_eq!(named(Some(client), center(CLIENT), CLIENT), dialog());
+        assert_eq!(selected_window_handle(Some(client), CLIENT), None);
+    }
+
+    #[test]
+    fn a_selected_control_is_named_after_its_window_without_a_handle() {
+        let button = &list()[0];
+        assert_eq!(named(Some(button), center(BUTTON), BUTTON), dialog());
+        assert_eq!(selected_window_handle(Some(button), BUTTON), None);
+    }
+
+    #[test]
+    fn a_resized_window_selection_keeps_the_name_but_loses_the_handle() {
+        let window = &list()[2];
+        let smaller = PixelRect { x: 120, y: 120, width: 200, height: 100 };
+        assert_eq!(named(Some(window), center(smaller), smaller), dialog());
+        assert_eq!(selected_window_handle(Some(window), smaller), None);
+    }
+
+    #[test]
+    fn a_drawn_region_is_named_after_the_window_under_the_pointer_else_its_center() {
+        // Dragged from the OK button over to the other window and released there: the pointer names it.
+        let region = PixelRect { x: 450, y: 360, width: 200, height: 20 };
+        assert_eq!(named(None, (640, 370), region).map(|n| n.0).as_deref(), Some("Other"));
+        // The pointer is outside the region: its center, on the button, names the dialog, not the button.
+        let over_button = PixelRect { x: 405, y: 355, width: 60, height: 20 };
+        assert_eq!(named(None, (10, 10), over_button), dialog());
+        assert_eq!(selected_window_handle(None, over_button), None);
+        // Only a client area and a control under the point: nothing names it.
+        let only_children = vec![rect("OK", BUTTON, 20, WindowKind::Control), rect("Dialog", CLIENT, 10, WindowKind::ClientArea)];
+        assert!(top_level_window_info(None, &only_children, center(BUTTON), BUTTON).is_none());
     }
 }

@@ -23,6 +23,9 @@ pub struct AppState {
     /// Why the application settings could not be saved, for the tip [`watch_save_failures`] shows
     /// (`SettingsSaveFailed`).
     save_failure: Option<String>,
+    /// The settings files that could not be read at the start, for the start's message boxes
+    /// ([`Self::take_unreadable_settings`]).
+    unreadable_settings: Vec<sharex_core::paths::StartupError>,
 }
 
 impl Global for AppState {}
@@ -39,6 +42,32 @@ pub(crate) fn save_failure_message(error: &anyhow::Error) -> String {
     } else {
         format!("{error:#}")
     }
+}
+
+/// The message box for a settings file `load` could not read, after keeping a copy of it in `backup` (the save that
+/// replaces it would otherwise lose it). The sandbox writes nothing, so it keeps no copy, but still says so.
+fn unreadable_settings_error(
+    path: &std::path::Path,
+    backup: &std::path::Path,
+    report: settings::LoadReport,
+    sandbox: bool,
+) -> Option<sharex_core::paths::StartupError> {
+    let error = report.unreadable?;
+    let kept_as = if sandbox {
+        None
+    } else {
+        match settings::preserve_unreadable(path, backup) {
+            Ok(copy) => {
+                log::warn!("kept the unreadable settings file {} as {}", path.display(), copy.display());
+                Some(copy)
+            }
+            Err(e) => {
+                log::error!("could not keep the unreadable settings file {}: {e:#}", path.display());
+                None
+            }
+        }
+    };
+    Some(sharex_core::paths::StartupError::UnreadableSettings { file: path.to_path_buf(), kept_as, error })
 }
 
 /// `SettingManager.Settings_SettingsSaveFailed`: a tip, "ShareX - Failed to save settings", for 5 seconds, after a save
@@ -62,14 +91,19 @@ impl AppState {
         // `HelpersOptions.ShareXSpecialFolders`: `%ShareXImageEffects%` in image effect paths.
         sharex_core::paths::set_sharex_special_folders(vec![("ShareXImageEffects".into(), paths.image_effects_folder())]);
         let upload_disabled = sharex_core::sys::disable_upload_policy();
-        let mut config: ApplicationConfig = settings::load(&paths.application_config_file(), Some(&backup));
+        let mut unreadable_settings = Vec::new();
+        let config_path = paths.application_config_file();
+        let (mut config, report): (ApplicationConfig, _) = settings::load_reported(&config_path, Some(&backup));
+        unreadable_settings.extend(unreadable_settings_error(&config_path, &backup, report, paths.sandbox));
         settings::compat::application_config(&mut config, upload_disabled);
         let hotkeys_path = paths.hotkeys_config_file(config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
-        let mut hotkeys: HotkeysConfig = settings::load(&hotkeys_path, Some(&backup));
+        let (mut hotkeys, report): (HotkeysConfig, _) = settings::load_reported(&hotkeys_path, Some(&backup));
+        unreadable_settings.extend(unreadable_settings_error(&hotkeys_path, &backup, report, paths.sandbox));
         settings::compat::hotkeys_config(&mut hotkeys, &config.application_version, upload_disabled);
         let custom_uploaders_dir = config.custom_uploaders_config_path.as_deref().unwrap_or("");
         let uploaders_path = paths.uploaders_config_file_for(&config);
-        let mut uploaders = sharex_uploaders::UploadersConfig::load(&uploaders_path, Some(&backup));
+        let (mut uploaders, report) = sharex_uploaders::UploadersConfig::load_reported(&uploaders_path, Some(&backup));
+        unreadable_settings.extend(unreadable_settings_error(&uploaders_path, &backup, report, paths.sandbox));
         uploaders.backward_compatibility();
         let routes_path = paths.file_type_routes_file(custom_uploaders_dir);
         let routes = sharex_uploaders::RouteStore::load(routes_path, paths.sandbox);
@@ -97,7 +131,20 @@ impl AppState {
             last_region: None,
             last_regions: Vec::new(),
             save_failure: None,
+            unreadable_settings,
         }
+    }
+
+    /// The message boxes for the settings files that could not be read at the start, once.
+    pub fn take_unreadable_settings(&mut self) -> Vec<sharex_core::paths::StartupError> {
+        std::mem::take(&mut self.unreadable_settings)
+    }
+
+    /// A new task's id: one more than the last.
+    pub fn alloc_task_id(&mut self) -> u64 {
+        let id = self.next_task_id;
+        self.next_task_id += 1;
+        id
     }
 
     pub fn get(cx: &App) -> &AppState {
@@ -127,6 +174,7 @@ impl AppState {
         let path = self.paths.hotkeys_config_file(self.config.custom_hotkeys_config_path.as_deref().unwrap_or(""));
         if let Err(e) = settings::save_private(&hotkeys, &path, Some(&backup)) {
             log::error!("saving hotkey settings failed: {e:#}");
+            self.save_failure = Some(save_failure_message(&e));
         }
         self.save_uploaders();
     }

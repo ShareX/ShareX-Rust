@@ -3,9 +3,10 @@
 
 Usage: legacy-assets.py [--check]
 
-The build reads none of these from legacy/: translations (the RESX catalogs), the OCR models, sounds, the logo, the
-emoji catalog, the name parser's word lists, the Directory Indexer's style sheet and two licences each have a copy in
-the crate or folder that uses them. Merging upstream ShareX into legacy/ updates only legacy/, so run this afterwards
+The build reads none of these from legacy/: the OCR models, sounds, the logo, the emoji catalog, the name parser's
+word lists, the Directory Indexer's style sheet and two licences each have a copy in the crate or folder that uses
+them. (The translations are not copied: sharex-l10n's locale files were converted once from the RESX catalogs and are
+edited in place.) Merging upstream ShareX into legacy/ updates only legacy/, so run this afterwards
 and commit what it copied. Without arguments it makes every copy match legacy/ (new files are added, files gone from
 legacy/ are removed). With --check it changes nothing and exits 1 when a copy differs; CI runs that.
 """
@@ -18,23 +19,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 LEGACY = ROOT / "legacy"
 
-# The projects whose `Localization/Strings[.<lang>].resx` catalogs sharex-l10n builds its string tables from
-# (CATALOGS in crates/sharex-l10n/build.rs).
-CATALOG_PROJECTS = [
-    "ShareX",
-    "ShareX.Avalonia",
-    "ShareX.HelpersLib",
-    "ShareX.HistoryLib",
-    "ShareX.ImageEditor",
-    "ShareX.ImageEffectsLib",
-    "ShareX.PhotoEditor",
-    "ShareX.ScreenCaptureLib",
-    "ShareX.Tools",
-    "ShareX.UploadersLib",
-]
-
 # Folders copied whole, with the files in them that match: (legacy folder, copy, glob).
-FOLDERS = [(f"{p}/Localization", f"crates/sharex-l10n/catalogs/{p}", "Strings*.resx") for p in CATALOG_PROJECTS] + [
+FOLDERS = [
     ("ShareX.OCR/Models/PP-OCRv6_small_det", "crates/sharex-ocr/models/PP-OCRv6_small_det", "*"),
     ("ShareX.OCR/Models/PP-OCRv6_small_rec", "crates/sharex-ocr/models/PP-OCRv6_small_rec", "*"),
 ]

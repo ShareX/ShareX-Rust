@@ -24,9 +24,8 @@ dependencies = [
 
 [[package]]
 name = "accesskit_atspi_common"
-version = "0.19.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "023da0e5097f46df7092d5280b02efb9bbf8d93298daeced42652463e357d636"
+version = "0.19.1+sharex.1"
+source = "git+https://github.com/ShareX/gpui-fast?rev=fc72cf9861fd0112d73d33a94ebeac0271311e0c#fc72cf9861fd0112d73d33a94ebeac0271311e0c"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_consumer 0.38.0",
@@ -105,7 +104,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "03e156ed3802e35eefe894ef2671bc6c889303d8a7e110b5e1b48f504b91362f"
 dependencies = [
  "accesskit 0.24.1",
- "accesskit_atspi_common 0.19.1",
+ "accesskit_atspi_common 0.19.1+sharex.1",
  "async-channel",
  "async-executor",
  "async-task",
@@ -3096,8 +3095,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-base"
-version = "0.13.0+sharex.1"
-source = "git+https://github.com/ShareX/gpui-kit?rev=eff679116367a9223ac9d8bb7cc85d929ccba3bf#eff679116367a9223ac9d8bb7cc85d929ccba3bf"
+version = "0.13.0+sharex.2"
+source = "git+https://github.com/ShareX/gpui-kit?rev=0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f#0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f"
 dependencies = [
  "aho-corasick",
  "anyhow",
@@ -3140,8 +3139,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-component"
-version = "0.13.0+sharex.1"
-source = "git+https://github.com/ShareX/gpui-kit?rev=eff679116367a9223ac9d8bb7cc85d929ccba3bf#eff679116367a9223ac9d8bb7cc85d929ccba3bf"
+version = "0.13.0+sharex.2"
+source = "git+https://github.com/ShareX/gpui-kit?rev=0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f#0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f"
 dependencies = [
  "anyhow",
  "core-text",
@@ -3187,8 +3186,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-component-macros"
-version = "0.13.0+sharex.1"
-source = "git+https://github.com/ShareX/gpui-kit?rev=eff679116367a9223ac9d8bb7cc85d929ccba3bf#eff679116367a9223ac9d8bb7cc85d929ccba3bf"
+version = "0.13.0+sharex.2"
+source = "git+https://github.com/ShareX/gpui-kit?rev=0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f#0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f"
 dependencies = [
  "proc-macro-crate",
  "proc-macro2",
@@ -3199,7 +3198,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast"
 version = "0.1.22+sharex.1"
-source = "git+https://github.com/ShareX/gpui-fast?rev=3c8e07fdd160da342b8e5928b7c2328f875ca4d2#3c8e07fdd160da342b8e5928b7c2328f875ca4d2"
+source = "git+https://github.com/ShareX/gpui-fast?rev=fc72cf9861fd0112d73d33a94ebeac0271311e0c#fc72cf9861fd0112d73d33a94ebeac0271311e0c"
 dependencies = [
  "accesskit 0.24.1",
  "anyhow",
@@ -3326,8 +3325,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-fast-linux"
-version = "0.1.22+sharex.7"
-source = "git+https://github.com/ShareX/gpui-fast?rev=3c8e07fdd160da342b8e5928b7c2328f875ca4d2#3c8e07fdd160da342b8e5928b7c2328f875ca4d2"
+version = "0.1.22+sharex.8"
+source = "git+https://github.com/ShareX/gpui-fast?rev=fc72cf9861fd0112d73d33a94ebeac0271311e0c#fc72cf9861fd0112d73d33a94ebeac0271311e0c"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_unix 0.22.1",
@@ -3514,9 +3513,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-fast-windows"
-version = "0.1.22"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9acec2e0b37a3f2368cec3570173e5f70d645d6ac7cd7d5aa4f9bdc88b833878"
+version = "0.1.22+sharex.1"
+source = "git+https://github.com/ShareX/gpui-fast?rev=fc72cf9861fd0112d73d33a94ebeac0271311e0c#fc72cf9861fd0112d73d33a94ebeac0271311e0c"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_windows 0.34.0",
@@ -3543,8 +3541,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-kit"
-version = "0.13.0+sharex.1"
-source = "git+https://github.com/ShareX/gpui-kit?rev=eff679116367a9223ac9d8bb7cc85d929ccba3bf#eff679116367a9223ac9d8bb7cc85d929ccba3bf"
+version = "0.13.0+sharex.2"
+source = "git+https://github.com/ShareX/gpui-kit?rev=0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f#0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f"
 dependencies = [
  "gpui-base",
  "gpui-component",
@@ -3559,8 +3557,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-kit-assets"
-version = "0.13.0+sharex.1"
-source = "git+https://github.com/ShareX/gpui-kit?rev=eff679116367a9223ac9d8bb7cc85d929ccba3bf#eff679116367a9223ac9d8bb7cc85d929ccba3bf"
+version = "0.13.0+sharex.2"
+source = "git+https://github.com/ShareX/gpui-kit?rev=0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f#0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f"
 dependencies = [
  "anyhow",
  "gpui-fast",
@@ -8900,7 +8898,8 @@ dependencies = [
 name = "sharex-l10n"
 version = "0.2.0"
 dependencies = [
- "roxmltree 0.20.0",
+ "rust-i18n",
+ "rust-i18n-support",
 ]
 
 [[package]]
@@ -9146,6 +9145,7 @@ dependencies = [
  "fastrand",
  "indexmap",
  "log",
+ "md-5",
  "mime_guess",
  "rcgen",
  "roxmltree 0.20.0",

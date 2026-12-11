@@ -9,7 +9,6 @@ use gpui::{
     StyledImage, Subscription, Task, UniformListScrollHandle, Window,
 };
 use sharex_l10n::{image_editor as s, tr};
-use sharex_theme::Rgba8;
 use sharex_ui::{hsla, Theme};
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, OnceLock};
@@ -261,13 +260,7 @@ impl Render for EmojiPicker {
             .border_1()
             .border_color(hsla(p.border))
             .rounded(px(4.0))
-            .shadow(vec![gpui::BoxShadow {
-                color: hsla(Rgba8::argb(0x40000000)),
-                offset: gpui::point(px(0.0), px(6.0)),
-                blur_radius: px(18.0),
-                spread_radius: px(0.0),
-                inset: false,
-            }])
+            // No shadow: `EmojiPickerDialogView` declares `BoxShadow="0 6 18 0 #40000000"`, but none shows around it in the modal host (measured on Windows, #1751).
             .flex()
             .flex_col()
             .on_key_down(cx.listener(Self::on_key_down))

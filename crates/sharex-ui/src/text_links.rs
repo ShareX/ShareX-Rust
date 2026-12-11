@@ -118,7 +118,7 @@ pub(crate) fn underlines(text: &str, colour: Hsla) -> Vec<TextDecoration> {
 fn link_at(state: &Entity<TextareaState>, point: Point<Pixels>, window: &mut Window, cx: &mut App) -> Option<TextLink> {
     state.update(cx, |s, cx| {
         let utf16 = s.character_index_for_point(point, window, cx)?;
-        let text = s.value().to_string();
+        let text = s.text().to_string();
         let byte = utf16_to_byte(&text, utf16);
         find_links(&text).into_iter().find(|l| l.range.contains(&byte))
     })

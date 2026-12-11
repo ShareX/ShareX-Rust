@@ -24,13 +24,7 @@ pub const PHOTOBUCKET_UNAVAILABLE: &str =
     "Photobucket no longer offers this sign-in. The old addresses do not answer on HTTPS. Use another image destination.";
 pub const SHAREX_CALLBACK_URL: &str = "https://getsharex.com/callback/";
 
-fn de_null_default<'de, D, T>(deserializer: D) -> Result<T, D::Error>
-where
-    D: serde::Deserializer<'de>,
-    T: Default + serde::Deserialize<'de>,
-{
-    Ok(Option::<T>::deserialize(deserializer)?.unwrap_or_default())
-}
+use crate::config::de_null_default;
 
 fn de_flex_i64<'de, D>(deserializer: D) -> Result<i64, D::Error>
 where

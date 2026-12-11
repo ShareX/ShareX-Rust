@@ -1,10 +1,12 @@
 //! Custom uploaders (`CustomUploaderItem`): `.sxcu` files and the `CustomUploadersList` of the uploaders config,
 //! sending the configured request and parsing its response.
 
+mod dotnet_regex;
 pub mod jsonpath;
 pub mod syntax;
 pub mod xpath;
 
+use sharex_core::settings::compat::compare_version;
 use crate::http::{self, Body, Job, Method, Multipart, ResponseInfo};
 use crate::result::UploadResult;
 use crate::url;
@@ -407,19 +409,6 @@ impl Default for CustomUploaderItem {
             wire_presence: WirePresence::default(),
         }
     }
-}
-
-/// Compares `a.b.c` versions.
-fn compare_version(a: &str, b: &str) -> std::cmp::Ordering {
-    let parse = |v: &str| v.split('.').map(|p| p.trim().parse::<u32>().unwrap_or(0)).collect::<Vec<_>>();
-    let (a, b) = (parse(a), parse(b));
-    for i in 0..a.len().max(b.len()) {
-        let o = a.get(i).unwrap_or(&0).cmp(b.get(i).unwrap_or(&0));
-        if o.is_ne() {
-            return o;
-        }
-    }
-    std::cmp::Ordering::Equal
 }
 
 /// What the request is for: the file name and the text input (the text, or the URL to shorten).

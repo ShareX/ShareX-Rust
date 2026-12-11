@@ -56,6 +56,11 @@ pub struct DisplayOptions<'a> {
 }
 
 impl<'a> DisplayOptions<'a> {
+    /// The composite as it is: no channel view, quick mask or alpha channel drawn over it.
+    pub fn is_plain(&self) -> bool {
+        self.channel == ChannelView::Composite && self.quick_mask.is_none() && !self.quick_mask_empty && self.visible_channel.is_none()
+    }
+
     /// The options for `doc`, with `show_quick_mask` as `Update(true)` passes it from the canvas.
     pub fn of(doc: &'a PhotoDocument, show_quick_mask: bool) -> Self {
         let on = show_quick_mask && doc.quick_mask;
@@ -138,7 +143,7 @@ impl Display {
         }
         if self.overlaid.as_ref().is_none_or(|(revision, _)| *revision != self.revision) {
             let composite = self.composite.as_ref()?;
-            let plain = options.channel == ChannelView::Composite && options.quick_mask.is_none() && !options.quick_mask_empty && options.visible_channel.is_none();
+            let plain = options.is_plain();
             let overlaid = (!plain).then(|| {
                 let mut copy = composite.clone();
                 let width = copy.width() as i32;
@@ -199,7 +204,7 @@ impl Display {
         let (cw, ch) = (composite.width() as i32, composite.height() as i32);
         let stride = composite.width() as usize * 4;
         let data = composite.data();
-        let plain = options.channel == ChannelView::Composite && options.quick_mask.is_none() && !options.quick_mask_empty && options.visible_channel.is_none();
+        let plain = options.is_plain();
         let mut out = vec![0u8; (w * h * 4) as usize];
         for (row, line) in out.chunks_exact_mut(w as usize * 4).enumerate() {
             let sy = (y0 + row as i32) as f64 + 0.5;
@@ -315,7 +320,7 @@ fn tile_image(composite: &Pixmap, rect: RectI, o: &DisplayOptions) -> Arc<Render
     let (w, h) = (rect.width() as u32, rect.height() as u32);
     let stride = composite.width() as usize * 4;
     let data = composite.data();
-    let plain = o.channel == ChannelView::Composite && o.quick_mask.is_none() && !o.quick_mask_empty && o.visible_channel.is_none();
+    let plain = o.is_plain();
     let mut out = vec![0u8; (w * h * 4) as usize];
     for (row, line) in out.chunks_exact_mut(w as usize * 4).enumerate() {
         let y = rect.top + row as i32;

@@ -2,7 +2,7 @@
 //! screen. `cargo run -p sharex-region --example region_demo [multi] [shapes] [crosshair]`.
 
 use sharex_annotate::{EditorOptions, ToolbarItemOptions};
-use sharex_capture::{PixelRect, Screenshot, WindowInfo};
+use sharex_capture::{PixelRect, Screenshot, WindowInfo, WindowKind};
 
 fn main() {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -40,7 +40,7 @@ fn main() {
                     }
                 }
             }
-            windows.push(WindowInfo { title: format!("Demo window {}", i + 1), app_name: "demo".into(), pid: 0, bounds: r, handle: 0 });
+            windows.push(WindowInfo { title: format!("Demo window {}", i + 1), app_name: "demo".into(), pid: 0, bounds: r, handle: 0, kind: WindowKind::Window });
         }
         let screenshot = Screenshot { image, origin: (bounds.x, bounds.y), monitors, windows, pointer: None };
         let mut options = sharex_region::RegionOptions { allow_multiple_regions: true, ..Default::default() };
@@ -73,7 +73,6 @@ fn main() {
                 sharex_region::RegionResult::Captured { image, rect, regions, window, .. } => {
                     println!("captured {}x{} at {:?}, {} region(s), window {:?}", image.width(), image.height(), rect, regions.len(), window.map(|w| w.title));
                 }
-                sharex_region::RegionResult::Color(c) => println!("color {c:?}"),
                 sharex_region::RegionResult::Cancelled => println!("cancelled"),
             }
             cx.quit();

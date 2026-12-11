@@ -387,11 +387,16 @@ impl EffectDefinition {
         Values::defaults(self.params)
     }
 
-    /// Runs the effect on `source`. An empty source, or values of another effect, give a copy of the source.
+    /// Runs the effect on `source`. An empty source, values of another effect, or an effect that fails (an image too
+    /// large to make: a resize typed as 10000 x 300000) give a copy of the source.
     pub fn apply(&self, source: &RgbaImage, values: &Values) -> RgbaImage {
         if source.width() == 0 || source.height() == 0 || !std::ptr::eq(values.params, self.params) {
             return source.clone();
         }
+        std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| self.run(source, values))).unwrap_or_else(|_| source.clone())
+    }
+
+    fn run(&self, source: &RgbaImage, values: &Values) -> RgbaImage {
         // The Image Editor's bitmaps are premultiplied, so a translucent pixel's colour reaches the effect as it reads
         // back from that (`SKBitmap.Pixels`), which can be a level off what was decoded.
         if !helpers::straight_store() {
