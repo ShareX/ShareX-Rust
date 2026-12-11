@@ -13,5 +13,5 @@ ort.workspace = true
 # `sharex-uploaders` uses it), checks them (`sha2`) and takes the library out of them (`zip`, as `sharex-core`).
 [build-dependencies]
 sha2.workspace = true
-ureq = "2"
+ureq = "3"
 zip = { version = "9.0.5", default-features = false, features = ["deflate-flate2"] }
