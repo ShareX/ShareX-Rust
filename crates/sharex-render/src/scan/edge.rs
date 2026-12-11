@@ -78,23 +78,6 @@ pub fn snap_y(y: Fixed) -> Fixed {
     ((((y as u32).wrapping_add((FIXED1 >> (accuracy + 1)) as u32)) >> (16 - accuracy)) << (16 - accuracy)) as i32
 }
 
-fn cheap_distance(dx: FDot6, dy: FDot6) -> FDot6 {
-    let (dx, dy) = (dx.wrapping_abs(), dy.wrapping_abs());
-    if dx > dy { dx + (dy >> 1) } else { dy + (dx >> 1) }
-}
-
-fn diff_to_shift(dx: FDot6, dy: FDot6, shift_aa: i32) -> i32 {
-    let mut dist = cheap_distance(dx, dy);
-    dist = (dist + (1 << 4)) >> (3 + shift_aa);
-    (32 - clz(dist as u32) as i32) >> 1
-}
-
-fn cubic_delta_from_line(a: FDot6, b: FDot6, c: FDot6, d: FDot6) -> FDot6 {
-    let one_third = ((a * 8 - b * 15 + 6 * c + d) * 19) >> 9;
-    let two_third = ((a + 6 * b - c * 15 + d * 8) * 19) >> 9;
-    one_third.wrapping_abs().max(two_third.wrapping_abs())
-}
-
 fn fdy_of(dx: FDot6, dy: FDot6, slope: Fixed, abs_slope: i32) -> Fixed {
     if dx == 0 || slope == 0 {
         MAX_S32
