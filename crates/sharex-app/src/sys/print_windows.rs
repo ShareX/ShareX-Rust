@@ -2,7 +2,7 @@
 //! (`PrintDlgEx`, as `WindowsPrintDialog` shows it) or the default printer, the "Default printer override" when it names
 //! a printer, and the rendered page drawn over the whole sheet with `StretchDIBits` (`WindowsPrintInterop.DrawImage`).
 
-use std::os::windows::ffi::OsStrExt;
+use super::windows::{from_wide, wide};
 use windows_sys::Win32::Foundation::{GlobalFree, HGLOBAL};
 use windows_sys::Win32::Graphics::Gdi::DEVMODEW;
 use windows_sys::Win32::System::Memory::{GlobalLock, GlobalUnlock};
@@ -27,10 +27,6 @@ pub struct PrintOutcome {
     pub printed: bool,
     /// The "Default printer override" names no printer, so the printer chosen otherwise was used.
     pub invalid_override: bool,
-}
-
-fn wide(s: &str) -> Vec<u16> {
-    std::ffi::OsStr::new(s).encode_wide().chain([0]).collect()
 }
 
 /// Whether a printer of this name is installed (`PrinterSettings.IsValid`).
@@ -58,8 +54,7 @@ fn default_printer() -> Option<String> {
         if GetDefaultPrinterW(buf.as_mut_ptr(), &mut len) == 0 {
             return None;
         }
-        let end = buf.iter().position(|&c| c == 0).unwrap_or(buf.len());
-        Some(String::from_utf16_lossy(&buf[..end]))
+        Some(from_wide(&buf))
     }
 }
 
