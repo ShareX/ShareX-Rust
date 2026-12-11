@@ -3,7 +3,8 @@
 use crate::sys;
 use base64::Engine as _;
 use sha1::Sha1;
-use sha2::{Digest as _, Sha256, Sha512};
+use sha2::digest::{Output, core_api::BlockSizeUser};
+use sha2::{Digest, Sha256, Sha512};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn hex_lower(bytes: &[u8]) -> String {
@@ -101,62 +102,45 @@ pub fn random_alphanumeric(len: usize) -> String {
     out
 }
 
-/// RFC 2104 HMAC-SHA1 using `sha1::Sha1` (used by OAuth 1.0a `HMAC-SHA1`).
-pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
-    const BLOCK_SIZE: usize = 64;
-    let mut key_block = [0u8; BLOCK_SIZE];
-    if key.len() > BLOCK_SIZE {
-        let hashed = Sha1::digest(key);
-        key_block[..20].copy_from_slice(&hashed);
+/// RFC 2104 HMAC over the hash `D` (block size up to 128 bytes).
+fn hmac<D: Digest + BlockSizeUser>(key: &[u8], data: &[u8]) -> Output<D> {
+    let block_size = D::block_size();
+    let mut key_block = [0u8; 128];
+    let key_block = &mut key_block[..block_size];
+    if key.len() > block_size {
+        let hashed = D::digest(key);
+        key_block[..hashed.len()].copy_from_slice(&hashed);
     } else {
         key_block[..key.len()].copy_from_slice(key);
     }
 
-    let mut o_pad = [0x5cu8; BLOCK_SIZE];
-    let mut i_pad = [0x36u8; BLOCK_SIZE];
-    for i in 0..BLOCK_SIZE {
+    let mut o_pad = [0x5cu8; 128];
+    let mut i_pad = [0x36u8; 128];
+    let (o_pad, i_pad) = (&mut o_pad[..block_size], &mut i_pad[..block_size]);
+    for i in 0..block_size {
         o_pad[i] ^= key_block[i];
         i_pad[i] ^= key_block[i];
     }
 
-    let mut inner = Sha1::new();
-    inner.update(i_pad);
+    let mut inner = D::new();
+    inner.update(&*i_pad);
     inner.update(data);
     let inner_hash = inner.finalize();
 
-    let mut outer = Sha1::new();
-    outer.update(o_pad);
+    let mut outer = D::new();
+    outer.update(&*o_pad);
     outer.update(inner_hash);
-    outer.finalize().into()
+    outer.finalize()
+}
+
+/// RFC 2104 HMAC-SHA1 using `sha1::Sha1` (used by OAuth 1.0a `HMAC-SHA1`).
+pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
+    hmac::<Sha1>(key, data).into()
 }
 
 /// RFC 2104 HMAC-SHA256 using `sha2::Sha256`.
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    const BLOCK_SIZE: usize = 64;
-    let mut key_block = [0u8; BLOCK_SIZE];
-    if key.len() > BLOCK_SIZE {
-        let hashed = Sha256::digest(key);
-        key_block[..32].copy_from_slice(&hashed);
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut o_pad = [0x5cu8; BLOCK_SIZE];
-    let mut i_pad = [0x36u8; BLOCK_SIZE];
-    for i in 0..BLOCK_SIZE {
-        o_pad[i] ^= key_block[i];
-        i_pad[i] ^= key_block[i];
-    }
-
-    let mut inner = Sha256::new();
-    inner.update(i_pad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha256::new();
-    outer.update(o_pad);
-    outer.update(inner_hash);
-    outer.finalize().into()
+    hmac::<Sha256>(key, data).into()
 }
 
 const BASE58_ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -215,8 +199,8 @@ pub fn base58_decode(data: &str) -> Result<Vec<u8>, String> {
     Ok(out)
 }
 
-/// Derives `dk_len` bytes with PBKDF2-HMAC-SHA256 (RFC 2898 / PKCS#5 v2.0).
-pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Vec<u8> {
+/// Derives `dk_len` bytes with PBKDF2 (RFC 2898 / PKCS#5 v2.0) over the HMAC `prf`, whose output is `N` bytes.
+fn pbkdf2<const N: usize>(prf: fn(&[u8], &[u8]) -> [u8; N], password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Vec<u8> {
     let iterations = iterations.max(1);
     let mut dk = Vec::with_capacity(dk_len);
     let mut block_idx = 1u32;
@@ -224,72 +208,34 @@ pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, dk_len:
         let mut salt_block = Vec::with_capacity(salt.len() + 4);
         salt_block.extend_from_slice(salt);
         salt_block.extend_from_slice(&block_idx.to_be_bytes());
-        let mut u = hmac_sha256(password, &salt_block);
+        let mut u = prf(password, &salt_block);
         let mut t = u;
         for _ in 1..iterations {
-            u = hmac_sha256(password, &u);
+            u = prf(password, &u);
             for (dst, src) in t.iter_mut().zip(u.iter()) {
                 *dst ^= *src;
             }
         }
-        let need = (dk_len - dk.len()).min(32);
+        let need = (dk_len - dk.len()).min(N);
         dk.extend_from_slice(&t[..need]);
         block_idx = block_idx.wrapping_add(1);
     }
     dk
+}
+
+/// Derives `dk_len` bytes with PBKDF2-HMAC-SHA256 (RFC 2898 / PKCS#5 v2.0).
+pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Vec<u8> {
+    pbkdf2(hmac_sha256, password, salt, iterations, dk_len)
 }
 
 /// RFC 2104 HMAC-SHA512 using `sha2::Sha512`.
 pub fn hmac_sha512(key: &[u8], data: &[u8]) -> [u8; 64] {
-    const BLOCK_SIZE: usize = 128;
-    let mut key_block = [0u8; BLOCK_SIZE];
-    if key.len() > BLOCK_SIZE {
-        let hashed = Sha512::digest(key);
-        key_block[..64].copy_from_slice(&hashed);
-    } else {
-        key_block[..key.len()].copy_from_slice(key);
-    }
-
-    let mut o_pad = [0x5cu8; BLOCK_SIZE];
-    let mut i_pad = [0x36u8; BLOCK_SIZE];
-    for i in 0..BLOCK_SIZE {
-        o_pad[i] ^= key_block[i];
-        i_pad[i] ^= key_block[i];
-    }
-
-    let mut inner = Sha512::new();
-    inner.update(i_pad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-
-    let mut outer = Sha512::new();
-    outer.update(o_pad);
-    outer.update(inner_hash);
-    outer.finalize().into()
+    hmac::<Sha512>(key, data).into()
 }
 
 /// Derives `dk_len` bytes with PBKDF2-HMAC-SHA512 (RFC 2898 / PKCS#5 v2.0, used by MEGA v2 login).
 pub fn pbkdf2_hmac_sha512(password: &[u8], salt: &[u8], iterations: u32, dk_len: usize) -> Vec<u8> {
-    let iterations = iterations.max(1);
-    let mut dk = Vec::with_capacity(dk_len);
-    let mut block_idx = 1u32;
-    while dk.len() < dk_len {
-        let mut salt_block = Vec::with_capacity(salt.len() + 4);
-        salt_block.extend_from_slice(salt);
-        salt_block.extend_from_slice(&block_idx.to_be_bytes());
-        let mut u = hmac_sha512(password, &salt_block);
-        let mut t = u;
-        for _ in 1..iterations {
-            u = hmac_sha512(password, &u);
-            for (dst, src) in t.iter_mut().zip(u.iter()) {
-                *dst ^= *src;
-            }
-        }
-        let need = (dk_len - dk.len()).min(64);
-        dk.extend_from_slice(&t[..need]);
-        block_idx = block_idx.wrapping_add(1);
-    }
-    dk
+    pbkdf2(hmac_sha512, password, salt, iterations, dk_len)
 }
 
 const AES_SBOX: [u8; 256] = [
@@ -1043,6 +989,11 @@ mod tests {
         assert_eq!(
             hex_lower(&hmac_sha512(&[0x0bu8; 20], b"Hi There")),
             "87aa7cdea5ef619d4ff0b4241a1d6cb02379f4e2ce4ec2787ad0b30545e17cdedaa833b7d6b8a702038b274eaea3f4e4be9d914eeb61f1702e696c203a126854"
+        );
+        // RFC 4231 Test Case 6: a key longer than SHA-512's 128-byte block is hashed first.
+        assert_eq!(
+            hex_lower(&hmac_sha512(&[0xaau8; 131], b"Test Using Larger Than Block-Size Key - Hash Key First")),
+            "80b24263c7c1a3ebb71493c1dd7be8b49b46d1f41b4aeec1121b013783f8f3526b56d037e05f2598bd0fd2215d6a1e5295e64f73f63f0aec8b915a985d786598"
         );
         // PBKDF2-HMAC-SHA512 vector ("password", "salt", 1, 32)
         assert_eq!(
