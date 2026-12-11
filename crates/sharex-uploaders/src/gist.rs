@@ -122,7 +122,7 @@ pub fn upload_with_auth(
         Method::Post,
         &endpoint,
         &headers,
-        Body::Bytes(body, Some("application/json".into())),
+        Body::json(body),
     ) else {
         return result;
     };

@@ -140,12 +140,9 @@ pub fn get_current_account_at(job: &Job, errors: &mut Vec<String>, auth: &OAuth2
         Method::Post,
         &endpoint,
         &[bearer],
-        Body::Bytes(b"null".to_vec(), Some("application/json".into())),
+        Body::json(b"null".to_vec()),
     )?;
-    if !resp.is_success() {
-        return None;
-    }
-    serde_json::from_str(&resp.text).ok()
+    resp.json_if_success()
 }
 
 /// Lists existing shared links for `path` (`Dropbox.ListSharedLinksAsync`).
@@ -171,12 +168,9 @@ pub fn list_shared_links_at(
         Method::Post,
         &endpoint,
         &[bearer],
-        Body::Bytes(body, Some("application/json".into())),
+        Body::json(body),
     )?;
-    if !resp.is_success() {
-        return None;
-    }
-    serde_json::from_str(&resp.text).ok()
+    resp.json_if_success()
 }
 
 /// Creates (or retrieves if already existing) a public shared link for `path` (`Dropbox.CreateShareableLinkAsync`).
@@ -204,7 +198,7 @@ pub fn create_shareable_link_at(
         Method::Post,
         &endpoint,
         &[bearer],
-        Body::Bytes(body, Some("application/json".into())),
+        Body::json(body),
     );
 
     let link_meta = match resp {

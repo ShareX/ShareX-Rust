@@ -161,10 +161,7 @@ pub fn get_files_at(
     let id = if folder_id.is_empty() { "0" } else { folder_id };
     let endpoint = format!("{}/2.0/folders/{}/items", api_base.trim_end_matches('/'), url::url_encode(id, false));
     let resp = http::request(job, errors, Method::Get, &endpoint, &[bearer], Body::None)?;
-    if !resp.is_success() {
-        return None;
-    }
-    serde_json::from_str(&resp.text).ok()
+    resp.json_if_success()
 }
 
 /// Creates a shared link against a configurable API base URL, for tests.
@@ -192,12 +189,9 @@ pub fn create_shared_link_at(
         Method::Put,
         &endpoint,
         &[bearer],
-        Body::Bytes(body, Some("application/json".into())),
+        Body::json(body),
     )?;
-    if !resp.is_success() {
-        return None;
-    }
-    let entry: BoxFileEntry = serde_json::from_str(&resp.text).ok()?;
+    let entry: BoxFileEntry = resp.json_if_success()?;
     entry.shared_link.and_then(|s| s.url).filter(|u| !u.is_empty())
 }
 

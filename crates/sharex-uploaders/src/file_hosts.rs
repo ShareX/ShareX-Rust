@@ -903,7 +903,7 @@ pub fn plik_at(job: &Job, settings: &PlikSettings, data: Arc<[u8]>, file_name: &
         Method::Post,
         &format!("{base_url}/upload"),
         &headers,
-        Body::Bytes(meta_req.to_string().into_bytes(), Some("application/json".into())),
+        Body::json(meta_req.to_string()),
     ) else {
         return result;
     };

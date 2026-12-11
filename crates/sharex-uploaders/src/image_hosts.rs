@@ -513,10 +513,7 @@ pub fn flickr_photos_get_sizes_at(
         }
     };
     let resp = http::request(job, errors, Method::Get, &signed.url, &[], Body::None)?;
-    if !resp.is_success() {
-        return None;
-    }
-    serde_json::from_str::<FlickrPhotosGetSizesResponse>(&resp.text).ok()
+    resp.json_if_success::<FlickrPhotosGetSizesResponse>()
 }
 
 fn parse_flickr_upload_xml(xml: &str, errors: &mut Vec<String>) -> Option<String> {

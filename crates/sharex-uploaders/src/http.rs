@@ -95,6 +95,14 @@ impl ResponseInfo {
         (200..300).contains(&self.status)
     }
 
+    /// The body parsed as JSON, or `None` when the status is not a success or the body does not parse.
+    pub fn json_if_success<T: serde::de::DeserializeOwned>(&self) -> Option<T> {
+        if !self.is_success() {
+            return None;
+        }
+        serde_json::from_str(&self.text).ok()
+    }
+
     pub fn header(&self, name: &str) -> Option<&str> {
         self.headers.iter().find(|(k, _)| k.eq_ignore_ascii_case(name)).map(|(_, v)| v.as_str())
     }
@@ -120,6 +128,16 @@ pub enum Body {
 }
 
 impl Body {
+    /// A JSON request body (`application/json`).
+    pub fn json(bytes: impl Into<Vec<u8>>) -> Self {
+        Self::Bytes(bytes.into(), Some("application/json".into()))
+    }
+
+    /// An `application/x-www-form-urlencoded` body of `args` (`URLHelpers.CreateQueryString`).
+    pub fn form(args: &[(String, String)]) -> Self {
+        Self::Bytes(crate::url::query_string(args, false).into_bytes(), Some("application/x-www-form-urlencoded".into()))
+    }
+
     /// Builds a `multipart/related` body (`CreateRelatedMultipartContent`) for JSON metadata + file bytes.
     pub fn multipart_related(metadata_json: impl Into<String>, file_name: &str, data: Arc<[u8]>) -> Self {
         Self::MultipartRelated {

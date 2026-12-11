@@ -113,7 +113,6 @@ pub fn exchange_code(
         args.push((k.clone(), v.clone()));
     }
 
-    let body = url::query_string(&args, false).into_bytes();
     let headers = vec![("Accept".to_string(), "application/json".to_string())];
     let Some(resp) = http::request(
         job,
@@ -121,7 +120,7 @@ pub fn exchange_code(
         Method::Post,
         &config.token_endpoint,
         &headers,
-        Body::Bytes(body, Some("application/x-www-form-urlencoded".into())),
+        Body::form(&args),
     ) else {
         return false;
     };
@@ -168,7 +167,6 @@ pub fn refresh_token(
         args.push((k.clone(), v.clone()));
     }
 
-    let body = url::query_string(&args, false).into_bytes();
     let headers = vec![("Accept".to_string(), "application/json".to_string())];
     let Some(resp) = http::request(
         job,
@@ -176,7 +174,7 @@ pub fn refresh_token(
         Method::Post,
         &config.token_endpoint,
         &headers,
-        Body::Bytes(body, Some("application/x-www-form-urlencoded".into())),
+        Body::form(&args),
     ) else {
         return false;
     };
@@ -232,10 +230,7 @@ pub fn fetch_user_info(
 ) -> Option<OAuthUserInfo> {
     let auth_header = info.bearer_header()?;
     let resp = http::request(job, errors, Method::Get, user_info_endpoint, &[auth_header], Body::None)?;
-    if !resp.is_success() {
-        return None;
-    }
-    serde_json::from_str(&resp.text).ok()
+    resp.json_if_success()
 }
 
 #[cfg(test)]

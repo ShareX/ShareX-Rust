@@ -194,14 +194,13 @@ pub fn seafile(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: 
     if config.seafile_share_days_to_expire > 0 {
         share_args.push(("expire".to_string(), config.seafile_share_days_to_expire.to_string()));
     }
-    let form_body = url::query_string(&share_args, false).into_bytes();
     let Some(sr) = http::request(
         &meta_job,
         &mut result.errors,
         Method::Put,
         &share_endpoint,
         &headers,
-        Body::Bytes(form_body, Some("application/x-www-form-urlencoded".into())),
+        Body::form(&share_args),
     ) else {
         result.is_success = false;
         return result;
@@ -286,7 +285,7 @@ pub fn immich(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &
         })
         .to_string();
         let share_job = job.without_progress();
-        if let Some(sr) = http::request(&share_job, &mut result.errors, Method::Post, &share_url, &headers, Body::Bytes(body.into_bytes(), Some("application/json".into()))) {
+        if let Some(sr) = http::request(&share_job, &mut result.errors, Method::Post, &share_url, &headers, Body::json(body)) {
             let key = json(&sr.text).and_then(|v| str_at(&v, "key").or_else(|| str_at(&v, "Key")).map(str::to_string));
             if let Some(key) = key.filter(|k| !k.trim().is_empty()) {
                 result.url = url::combine(&web_url, &format!("share/{key}"));
@@ -517,7 +516,7 @@ pub fn shorten(job: &Job, config: &UploadersConfig, kind: &str, long_url: &str, 
             };
             let body = serde_json::json!({ "target": long_url, "password": k.password, "customurl": null, "reuse": k.reuse, "domain": k.domain });
             let headers = vec![("X-API-KEY".to_string(), k.api_key.clone().unwrap_or_default())];
-            let r = http::request(job, &mut result.errors, Method::Post, &url::combine(&host, "/api/v2/links"), &headers, Body::Bytes(body.to_string().into_bytes(), Some("application/json".into())));
+            let r = http::request(job, &mut result.errors, Method::Post, &url::combine(&host, "/api/v2/links"), &headers, Body::json(body.to_string()));
             if let Some(r) = r.filter(|r| r.is_success()) {
                 result.set_response(&r);
                 if let Some(link) = json(&r.text).as_ref().and_then(|v| str_at(v, "link").map(str::to_string)) {
@@ -530,7 +529,7 @@ pub fn shorten(job: &Job, config: &UploadersConfig, kind: &str, long_url: &str, 
             let headers: Vec<(String, String)> =
                 if config.zero_width_shortener_token.is_empty() { Vec::new() } else { vec![("Authorization".into(), format!("Bearer {}", config.zero_width_shortener_token))] };
             let body = serde_json::json!({ "url": long_url }).to_string();
-            if let Some(r) = http::request(job, &mut result.errors, Method::Post, &api, &headers, Body::Bytes(body.into_bytes(), Some("application/json".into()))).filter(|r| r.is_success()) {
+            if let Some(r) = http::request(job, &mut result.errors, Method::Post, &api, &headers, Body::json(body)).filter(|r| r.is_success()) {
                 result.set_response(&r);
                 if let Some(v) = json(&r.text) {
                     result.shortened_url = match str_at(&v, "url").or_else(|| str_at(&v, "URL")) {
