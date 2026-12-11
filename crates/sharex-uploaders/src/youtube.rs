@@ -379,13 +379,6 @@ mod tests {
     struct Answer(Option<YouTubeVideoOptions>, Mutex<Vec<YouTubeVideoOptions>>);
 
     impl Interaction for Answer {
-        fn input_box(&self, _: &str, default: &str) -> Option<String> {
-            Some(default.into())
-        }
-        fn select(&self, values: &[String]) -> Option<String> {
-            values.first().cloned()
-        }
-        fn output_box(&self, _: &str, _: &str) {}
         fn youtube_video_options(&self, options: &YouTubeVideoOptions) -> Option<YouTubeVideoOptions> {
             self.1.lock().unwrap().push(options.clone());
             self.0.clone()
