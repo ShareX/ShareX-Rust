@@ -98,11 +98,6 @@ OTHER = (
         "packaging/licenses/Skia.txt",
     ),
     (
-        "Avalonia",
-        "The editors' menu keyboard handling is ported from Avalonia, https://avaloniaui.net",
-        "legacy/Licenses/Avalonia_license.txt",
-    ),
-    (
         ".NET Windows Forms cursors",
         "The image editor's split, no-move and pan cursors are the files of Windows Forms, "
         "https://github.com/dotnet/winforms",
