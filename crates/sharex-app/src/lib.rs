@@ -97,6 +97,8 @@ pub mod start_screen;
 pub mod settings_transfer;
 pub(crate) mod startup;
 mod startup_log;
+#[cfg(test)]
+mod test_support;
 pub mod print;
 pub mod print_window;
 pub mod sound;
@@ -1130,17 +1132,7 @@ Do you want to abort the active screen recording?");
     }
     use sharex_core::input_key::InputKey;
     use sharex_core::settings::HotkeySettings;
-    use std::sync::atomic::{AtomicU64, Ordering};
-
-    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
-
-    fn temp_dir(label: &str) -> PathBuf {
-        let id = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!("sharex-cli-test-{label}-{}-{id}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::test_support::temp_dir;
 
     fn sandbox_state(dir: &Path) -> AppState {
         AppState::load(AppPaths { personal_folder: dir.to_path_buf(), portable: false, sandbox: true })

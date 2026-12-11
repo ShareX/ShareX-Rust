@@ -1003,12 +1003,7 @@ impl Render for DirectoryIndexerWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("sharex-indexer-window-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::test_support::temp_dir;
 
     #[test]
     fn missing_settings_are_legacy_defaults_with_the_app_units() {

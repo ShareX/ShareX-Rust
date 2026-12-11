@@ -700,12 +700,7 @@ mod tests {
         MetadataValue { group: group.into(), tag: tag.into(), value: value.into() }
     }
 
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("sharex-metadata-window-{}-{name}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::test_support::temp_dir;
 
     fn loaded(values: Vec<MetadataValue>) -> MetadataState {
         let mut state = MetadataState::new(None);

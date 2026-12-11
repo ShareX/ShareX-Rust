@@ -404,12 +404,7 @@ impl Render for ImageSplitterWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("sharex-image-splitter-window-{}-{name}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::test_support::temp_dir;
 
     #[test]
     fn defaults_are_a_one_by_one_grid_with_nothing_chosen() {

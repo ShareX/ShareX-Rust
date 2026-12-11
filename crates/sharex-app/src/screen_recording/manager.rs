@@ -1288,16 +1288,7 @@ mod tests {
         assert!(name.starts_with("powershell_") && name.ends_with(".mp4"), "{name}");
     }
 
-    fn temp_dir(label: &str) -> PathBuf {
-        let id = TEMP_NONCE.fetch_add(1, Ordering::Relaxed);
-        let dir = std::env::temp_dir().join(format!(
-            "sharex-sr-ui-{label}-{}-{id}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
+    use crate::test_support::temp_dir;
 
     #[test]
     fn clamp_and_round_region_enforces_screen_bounds_and_even_dimensions() {
