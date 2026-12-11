@@ -219,6 +219,8 @@ enum Combo {
     Method,
     Body,
     Test(usize),
+    /// A kind's combo in the Default uploaders panel.
+    Default(usize),
 }
 
 #[derive(Clone, Copy, PartialEq)]
@@ -228,9 +230,13 @@ enum Map {
     Arguments,
 }
 
+// One modal at a time, kept in the view: the size of the syntax test's variant costs nothing worth boxing.
+#[allow(clippy::large_enum_variant)]
 enum Modal {
     /// `info` is the response the URL syntax is parsed against; the Response text box holds its text.
     SyntaxTest { info: ResponseInfo, response: Entity<TextareaState>, syntax: Entity<InputState>, result: Entity<TextareaState>, _subs: Vec<Subscription> },
+    /// The custom uploader each kind uses, one combo per kind (Rust only, D270).
+    Defaults,
 }
 
 /// The syntax test panel's layout (`IsSyntaxTestVisible` overlay): the card is at most 600 high; its `Grid` puts 12
@@ -242,6 +248,13 @@ const SYNTAX_TEST_GROUP_GAP: f32 = 10.0;
 const SYNTAX_TEST_LABEL_GAP: f32 = 4.0;
 const SYNTAX_TEST_SCROLL_MARGIN: f32 = 4.0;
 const SYNTAX_TEST_CLOSE_MIN_WIDTH: f32 = 84.0;
+
+/// The Default uploaders panel (D270): 560 wide; each row a 190 wide label, 10 apart from its combo, whose list is as
+/// wide as the combo (560 less the card's padding and 1px border, the label and the gap).
+const DEFAULTS_WIDTH: f32 = 560.0;
+const DEFAULTS_LABEL_WIDTH: f32 = 190.0;
+const DEFAULTS_COLUMN_GAP: f32 = 10.0;
+const DEFAULTS_COMBO_WIDTH: f32 = DEFAULTS_WIDTH - 2.0 * (16.0 + 1.0) - DEFAULTS_LABEL_WIDTH - DEFAULTS_COLUMN_GAP;
 
 /// The response the syntax test starts with (`OpenSyntaxTest`): the last test's (`LastResult.ResponseInfo`), or an
 /// example JSON response when no test has run or the last one got no response.
@@ -394,6 +407,41 @@ fn fix_selection(selection: i32, removed: i32, reset: i32) -> i32 {
     } else {
         selection
     }
+}
+
+/// The uploader `kind` uses when its destination is a custom uploader (`Custom*Selected`).
+fn default_index(config: &sharex_uploaders::UploadersConfig, kind: Dest) -> i32 {
+    match kind {
+        k if k == Dest::ImageUploader => config.custom_image_uploader_selected,
+        k if k == Dest::TextUploader => config.custom_text_uploader_selected,
+        k if k == Dest::FileUploader => config.custom_file_uploader_selected,
+        k if k == Dest::URLShortener => config.custom_url_shortener_selected,
+        _ => config.custom_url_sharing_service_selected,
+    }
+}
+
+/// Makes uploader `index` the one `kind` uses.
+fn set_default(config: &mut sharex_uploaders::UploadersConfig, kind: Dest, index: i32) {
+    let slot = match kind {
+        k if k == Dest::ImageUploader => &mut config.custom_image_uploader_selected,
+        k if k == Dest::TextUploader => &mut config.custom_text_uploader_selected,
+        k if k == Dest::FileUploader => &mut config.custom_file_uploader_selected,
+        k if k == Dest::URLShortener => &mut config.custom_url_shortener_selected,
+        _ => &mut config.custom_url_sharing_service_selected,
+    };
+    *slot = index;
+}
+
+/// The kinds uploader `index` is the default for and can upload (its Capabilities), in `KINDS` order. A kind whose
+/// default it is but that it does not declare is left out: with one uploader every kind points at it.
+fn default_kinds(config: &sharex_uploaders::UploadersConfig, index: usize) -> Vec<Dest> {
+    let Some(item) = config.custom_uploaders_list.get(index) else { return Vec::new() };
+    KINDS.into_iter().filter(|k| item.destination_type.contains(*k) && default_index(config, *k) == index as i32).collect()
+}
+
+/// "Default for: Image uploader, File uploader", or nothing for no kinds.
+fn default_for_text(kinds: &[Dest]) -> Option<String> {
+    (!kinds.is_empty()).then(|| tr(m::CustomUploaderSettingsWindow_DefaultFor).replace("{0}", &kinds.iter().map(|k| kind_name(*k)).collect::<Vec<_>>().join(", ")))
 }
 
 fn clear_box() -> crate::message_box::MessageBox {
@@ -1046,8 +1094,25 @@ impl CustomUploaderSettings {
             let selected = self.selected == Some(index);
             let focus = focus.clone();
             let fg = if selected { p.accent_foreground } else { p.text };
+            // Rust only (D270): the kinds this uploader is the default for, as icons after its name.
+            let kinds = default_kinds(&AppState::get(cx).uploaders, index);
+            let default_for = default_for_text(&kinds);
+            let mut a11y = sharex_ui::a11y::OptionA11y::new(title.clone(), n, selected, focus.is_focused(window) && active == Some(n));
+            if let Some(text) = &default_for {
+                a11y = a11y.description(text.clone());
+            }
+            let default_icons = default_for.map(|text| {
+                div()
+                    .id(("uploader-defaults", index))
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(3.0))
+                    .children(kinds.iter().map(|k| icon(kind_icon(*k), 13.0, if selected { p.accent_foreground } else { p.accent_icon })))
+                    .tip(text)
+            });
             list = list.child(
-                sharex_ui::a11y::OptionA11y::new(title.clone(), n, selected, focus.is_focused(window) && active == Some(n))
+                a11y
                     .apply(div().id(("uploader", index))).map(sharex_ui::focus::list_item)
                     .relative()
                     .rounded(px(4.0))
@@ -1069,6 +1134,7 @@ impl CustomUploaderSettings {
                             .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(hsla(fg)).child(title.clone()))
                             .child(div().overflow_hidden().whitespace_nowrap().text_ellipsis().text_size(px(12.0)).text_color(hsla(if selected { p.accent_foreground } else { p.text_secondary })).child(host.clone())),
                     )
+                    .children(default_icons)
                     .when(ring && active == Some(n), |d| d.child(sharex_ui::combo::focus_ring(&p)))
                     .map(|d| {
                         let view = cx.entity().downgrade();
@@ -1106,6 +1172,15 @@ impl CustomUploaderSettings {
                             .gap(px(1.0))
                             .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child(tr(m::CustomUploaderSettingsWindow_UploaderLibrary)))
                             .child(field_label(count, &p)),
+                    )
+                    // Rust only (D270): the Test section's combos are where C# keeps the defaults.
+                    .child(
+                        sharex_ui::controls::IconButton::new("default-uploaders", i::STAR)
+                            .size(30.0)
+                            .icon_size(16.0)
+                            .disabled(total == 0)
+                            .tooltip(tr(m::CustomUploaderSettingsWindow_DefaultUploaders))
+                            .on_click(cx.listener(|this, _, _, cx| this.open_defaults(cx))),
                     )
                     .child(
                         sharex_ui::controls::IconButton::new("guide", i::HELP)
@@ -1224,18 +1299,26 @@ impl CustomUploaderSettings {
             Combo::Method => self.edit(cx, |item| item.request_method = METHODS[i.min(4)]),
             Combo::Body => self.edit(cx, |item| item.body = BODIES[i.min(5)]),
             Combo::Test(k) => {
-                let config = &mut AppState::get_mut(cx).uploaders;
-                let v = i as i32;
-                match k {
-                    0 => config.custom_image_uploader_selected = v,
-                    1 => config.custom_text_uploader_selected = v,
-                    2 => config.custom_file_uploader_selected = v,
-                    3 => config.custom_url_shortener_selected = v,
-                    _ => config.custom_url_sharing_service_selected = v,
-                }
+                set_default(&mut AppState::get_mut(cx).uploaders, KINDS[k.min(4)], i as i32);
                 cx.notify();
             }
+            Combo::Default(k) => self.make_default(KINDS[k.min(4)], i, cx),
         }
+    }
+
+    /// Makes uploader `index` the default for `kind` and says so in the status line.
+    fn make_default(&mut self, kind: Dest, index: usize, cx: &mut Context<Self>) {
+        let Some(name) = uploaders(cx).get(index).map(|u| u.display_name()) else { return };
+        set_default(&mut AppState::get_mut(cx).uploaders, kind, index as i32);
+        self.status = tr(m::CustomUploaderSettingsWindow_DefaultChanged).replace("{0}", kind_name(kind)).replace("{1}", &name);
+        cx.notify();
+    }
+
+    fn open_defaults(&mut self, cx: &mut Context<Self>) {
+        self.open_combo = None;
+        self.open_syntax_menu = None;
+        self.modal = Some(Modal::Defaults);
+        cx.notify();
     }
 
     /// The combo `which`: its closed part `trigger` with the keyboard, and its list below when open.
@@ -1257,6 +1340,7 @@ impl CustomUploaderSettings {
             Combo::Method => SharedString::from("method"),
             Combo::Body => SharedString::from("body"),
             Combo::Test(k) => SharedString::from(format!("test-combo-{k}")),
+            Combo::Default(k) => SharedString::from(format!("default-combo-{k}")),
         };
         let set_open = by_value(cx, move |this: &mut Self, open: bool, _, cx| {
             if open {
@@ -1286,12 +1370,35 @@ impl CustomUploaderSettings {
         let title = div().text_size(px(20.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.accent_text)).child(section_title(self.section));
         let body: AnyElement = match self.section {
             0 => {
+                let this_index = self.selected;
+                let default_here: Vec<Dest> = this_index.map(|n| KINDS.into_iter().filter(|k| default_index(&AppState::get(cx).uploaders, *k) == n as i32).collect()).unwrap_or_default();
                 let choice = |kind: Dest, cx: &mut Context<Self>| {
                     let checked = item.destination_type.contains(kind);
+                    // Rust only (D270): a ticked kind says whether this uploader is its default, or offers to make it so.
+                    let slot = div().flex_none().h(px(24.0)).flex().items_center();
+                    let slot = match this_index {
+                        Some(_) if checked && default_here.contains(&kind) => slot
+                            .gap(px(4.0))
+                            .text_size(px(12.0))
+                            .text_color(hsla(p.accent_text))
+                            .child(icon(i::STAR, 12.0, p.accent_icon))
+                            .child(tr(m::CustomUploaderSettingsWindow_Default)),
+                        Some(n) if checked => slot.child(
+                            sharex_ui::a11y::name(compact(SharedString::from(format!("set-default-{}", kind.0)), ButtonContent::TextBlock, true, &p), format!("{}: {}", kind_name(kind), tr(m::CustomUploaderSettingsWindow_SetAsDefault)))
+                                .h(px(24.0))
+                                .px(px(8.0))
+                                .text_size(px(12.0))
+                                .child(tr(m::CustomUploaderSettingsWindow_SetAsDefault))
+                                .on_click(cx.listener(move |this, _, _, cx| this.make_default(kind, n, cx))),
+                        ),
+                        _ => slot,
+                    };
                     // A `Border.choice-card` around a left-aligned `CheckBox`, only as wide as its label (#617).
                     div()
                         .flex_1()
                         .flex()
+                        .items_center()
+                        .gap(px(6.0))
                         .bg(hsla(p.background_main))
                         .scaled_border(1.0)
                         .border_color(hsla(p.border))
@@ -1300,6 +1407,8 @@ impl CustomUploaderSettings {
                         .py(px(7.0))
                         .font_weight(FontWeight::NORMAL)
                         .child(check_box(SharedString::from(format!("kind-{}", kind.0)), kind_name(kind), checked, true, &p, by_value(cx, move |this: &mut Self, v: bool, _, cx| this.edit(cx, |item| item.destination_type.set(kind, v)))).font_weight(FontWeight::NORMAL))
+                        .child(div().flex_1())
+                        .child(slot)
                 };
                 div()
                     .flex()
@@ -1581,7 +1690,7 @@ impl CustomUploaderSettings {
             .into_any_element()
     }
 
-    fn modal_view(&mut self, syntax_scroll: &gpui::ScrollHandle, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn modal_view(&mut self, syntax_scroll: &gpui::ScrollHandle, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let p = Theme::get(cx).palette.clone();
         let close = cx.listener(|this, _, _, cx| {
             this.modal = None;
@@ -1661,9 +1770,58 @@ impl CustomUploaderSettings {
                     ),
                 )
                 .into_any_element(),
+            // Rust only (D270): a kind per row, its icon and name and the combo of the uploader it uses, as the Test
+            // section's cards; the description under the title and a Close button as the syntax test's.
+            Modal::Defaults => {
+                let config = &AppState::get(cx).uploaders;
+                let names: Vec<SharedString> = config.custom_uploaders_list.iter().map(|u| SharedString::from(u.display_name())).collect();
+                let selected: Vec<usize> = KINDS.iter().map(|k| usize::try_from(default_index(config, *k)).unwrap_or(0)).collect();
+                let mut rows = div().flex().flex_col().gap(px(8.0));
+                for (k, kind) in KINDS.into_iter().enumerate() {
+                    let open = self.open_combo == Some(Combo::Default(k));
+                    let current = names.get(selected[k]).cloned();
+                    let trigger = sharex_ui::a11y::name(combo(SharedString::from(format!("default-combo-{k}")), current, "", !names.is_empty(), &p), kind_name(kind))
+                        .h(px(30.0))
+                        .w_full()
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.open_combo = if open { None } else { Some(Combo::Default(k)) };
+                            cx.notify();
+                        }));
+                    rows = rows.child(
+                        div()
+                            .flex()
+                            .items_center()
+                            .gap(px(DEFAULTS_COLUMN_GAP))
+                            .child(div().w(px(DEFAULTS_LABEL_WIDTH)).flex_none().flex().items_center().gap(px(8.0)).child(icon(kind_icon(kind), 18.0, p.accent_icon)).child(card_title(kind_name(kind), &p)))
+                            .child(div().flex_1().min_w_0().child(self.combo_field(Combo::Default(k), trigger, names.clone(), selected[k], DEFAULTS_COMBO_WIDTH, !names.is_empty(), window, cx))),
+                    );
+                }
+                div()
+                    .flex()
+                    .flex_col()
+                    .gap(px(SYNTAX_TEST_ROW_GAP))
+                    .child(header(i::STAR, tr(m::CustomUploaderSettingsWindow_DefaultUploaders)))
+                    .child(field_label(tr(m::CustomUploaderSettingsWindow_DefaultUploadersDescription), &p))
+                    .child(rows)
+                    .child(
+                        div().flex().justify_end().child(
+                            compact("defaults-close", ButtonContent::Text, true, &p)
+                                .h(px(40.0))
+                                .min_w(px(SYNTAX_TEST_CLOSE_MIN_WIDTH))
+                                .child(tr(m::CustomUploaderSettingsWindow_Close))
+                                .on_click(move |e, w, cx| close_button(e, w, cx)),
+                        ),
+                    )
+                    .into_any_element()
+            }
         };
-        // `Border.card`, 720 wide and at most 600 high, padding 16.
-        let panel = card(&p).w(px(720.0)).max_h(px(SYNTAX_TEST_MAX_HEIGHT)).p(px(16.0)).child(content);
+        // `Border.card`, at most 600 high, padding 16: 720 wide for the syntax test.
+        let width = match self.modal {
+            Some(Modal::Defaults) => DEFAULTS_WIDTH,
+            _ => 720.0,
+        };
+        let panel = card(&p).w(px(width)).max_h(px(SYNTAX_TEST_MAX_HEIGHT)).p(px(16.0)).child(content);
         Some(sharex_ui::dialog::modal(panel, &p, |_, _| {}).into_any_element())
     }
 }
@@ -1773,7 +1931,7 @@ impl Render for CustomUploaderSettings {
                 .child(field_label(self.status.clone(), &p).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text))),
         );
         let syntax_scroll = sharex_ui::focus::keyed_scroll("syntax-test-scroll", window, cx);
-        let modal = self.modal_view(&syntax_scroll, cx);
+        let modal = self.modal_view(&syntax_scroll, window, cx);
         div()
             .id("custom-uploader-settings")
             .track_focus(&self.focus)
@@ -1891,6 +2049,44 @@ mod tests {
         // Case and spaces count, and empty names are never duplicates.
         assert_eq!(duplicate_keys(&keys), [true, false, true, false, false, false, false]);
         assert!(duplicate_keys(&[]).is_empty());
+    }
+
+    fn uploader(kinds: &[Dest]) -> CustomUploaderItem {
+        let mut item = CustomUploaderItem::default();
+        for k in KINDS {
+            item.destination_type.set(k, kinds.contains(&k));
+        }
+        item
+    }
+
+    #[test]
+    fn each_kind_reads_and_writes_its_own_default() {
+        let mut config = sharex_uploaders::UploadersConfig::default();
+        for (n, kind) in KINDS.into_iter().enumerate() {
+            set_default(&mut config, kind, n as i32 + 10);
+        }
+        assert_eq!(
+            [config.custom_image_uploader_selected, config.custom_text_uploader_selected, config.custom_file_uploader_selected, config.custom_url_shortener_selected, config.custom_url_sharing_service_selected],
+            [10, 11, 12, 13, 14]
+        );
+        assert_eq!(KINDS.map(|k| default_index(&config, k)), [10, 11, 12, 13, 14]);
+    }
+
+    /// D270: an uploader is tagged with the kinds that use it and that it can upload, not every kind that points at it.
+    #[test]
+    fn the_library_tags_an_uploader_only_with_the_kinds_it_is_default_for_and_can_upload() {
+        let mut config = sharex_uploaders::UploadersConfig::default();
+        config.custom_uploaders_list = vec![uploader(&[Dest::ImageUploader, Dest::FileUploader]), uploader(&[Dest::ImageUploader, Dest::TextUploader, Dest::URLShortener])];
+        // Every kind starts at uploader 0, which declares only Image and File.
+        assert_eq!(default_kinds(&config, 0), vec![Dest::ImageUploader, Dest::FileUploader]);
+        assert_eq!(default_kinds(&config, 1), Vec::<Dest>::new());
+        set_default(&mut config, Dest::ImageUploader, 1);
+        set_default(&mut config, Dest::TextUploader, 1);
+        assert_eq!(default_kinds(&config, 0), vec![Dest::FileUploader]);
+        assert_eq!(default_kinds(&config, 1), vec![Dest::ImageUploader, Dest::TextUploader]);
+        assert_eq!(default_kinds(&config, 2), Vec::<Dest>::new(), "no such uploader");
+        assert_eq!(default_for_text(&default_kinds(&config, 1)).as_deref(), Some("Default for: Image uploader, Text uploader"));
+        assert_eq!(default_for_text(&[]), None);
     }
 
     #[test]
