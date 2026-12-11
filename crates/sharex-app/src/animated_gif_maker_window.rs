@@ -55,11 +55,7 @@ pub fn show(cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| AnimatedGifMakerWindow::new(window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Animated GIF maker failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Animated GIF maker", cx);
 }
 
 /// A number typed in the delay or repeat box: a whole number within `min..=max`, or nothing (the last value stays).
@@ -163,9 +159,7 @@ impl AnimatedGifMakerWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = (if is_delay { self.delay } else { self.repeat_count }).to_string();
-                if input.read(cx).value() != value.as_str() {
-                    input.set_text(value, window, cx);
-                }
+                input.set_text_if_changed(value, window, cx);
             }
             _ => {}
         }
@@ -279,7 +273,7 @@ impl AnimatedGifMakerWindow {
                 match frames {
                     Ok(frames) => {
                         let size = frames.first().map(|f| f.dimensions()).unwrap_or((1, 1));
-                        let frames = frames.into_iter().map(crate::main_window::thumbnails::to_render_image).collect();
+                        let frames = frames.into_iter().map(sharex_ui::to_render_image).collect();
                         this.set_preview(Some(Preview { frames, size }), window);
                         this.restart_preview(window, cx);
                     }

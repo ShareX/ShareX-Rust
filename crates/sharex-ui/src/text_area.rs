@@ -44,7 +44,7 @@ use gpui::component::scroll::ScrollbarHandle;
 use gpui::{
     div, point, prelude::FluentBuilder as _, px, size, AnyElement, App, AvailableSpace, Bounds, Context, Div, Element, ElementId,
     Entity, EntityId, Focusable as _, GlobalElementId, InspectorElementId, InteractiveElement as _, IntoElement, LayoutId,
-    ParentElement as _, Pixels, Point, Size, Style, Styled as _, Window,
+    ParentElement as _, Pixels, Point, Size, Styled as _, Window,
 };
 use sharex_theme::Palette;
 use std::cell::{Cell, RefCell};
@@ -443,7 +443,7 @@ impl Element for SidewaysBar {
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
         // The whole room, padding included (an absolute child's box is its parent's padding box).
-        let style = Style { position: gpui::Position::Absolute, inset: gpui::Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
+        let style = crate::element::cover_style();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -514,7 +514,7 @@ impl Element for CaretReveal {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let style = Style { position: gpui::Position::Absolute, ..Style::default() };
+        let style = crate::element::absolute_style();
         (window.request_layout(style, [], cx), ())
     }
 

@@ -17,6 +17,7 @@ use sharex_core::ContentAlignment;
 use sharex_icons::app as i;
 use sharex_l10n::{main as m, tr};
 use sharex_ui::{accent_gradient, hsla, icon, Theme};
+use std::path::{Path, PathBuf};
 
 /// Resolved configuration for the drag-and-drop upload window (`DragDropUploadWindow` constructor).
 #[derive(Clone, Debug, PartialEq)]
@@ -260,9 +261,15 @@ impl Render for DragDropUploadWindow {
     }
 }
 
+/// The first dropped path that is a file (`TryGetFiles()?.OfType<IStorageFile>().FirstOrDefault()`).
+pub fn dropped_file(paths: &[PathBuf]) -> Option<&Path> {
+    paths.iter().find(|p| p.is_file()).map(PathBuf::as_path)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::temp_dir;
     use serde_json::Value;
 
     #[test]
@@ -307,5 +314,16 @@ mod tests {
         assert_eq!(compute_window_origin(ContentAlignment::BottomLeft, ax, ay, aw, ah, sz, off), (110.0, 490.0));
         assert_eq!(compute_window_origin(ContentAlignment::BottomCenter, ax, ay, aw, ah, sz, off), (525.0, 490.0));
         assert_eq!(compute_window_origin(ContentAlignment::BottomRight, ax, ay, aw, ah, sz, off), (940.0, 490.0));
+    }
+
+    #[test]
+    fn the_first_dropped_file_is_used() {
+        let dir = temp_dir("drop");
+        let file = dir.join("b.png");
+        std::fs::write(&file, b"x").unwrap();
+        let paths = vec![dir.clone(), dir.join("missing.png"), file.clone()];
+        assert_eq!(dropped_file(&paths), Some(file.as_path()));
+        assert_eq!(dropped_file(std::slice::from_ref(&dir)), None);
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

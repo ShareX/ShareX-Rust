@@ -54,11 +54,7 @@ pub fn show(task: &TaskSettings, cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| ColorPickerWindow::new(recent_selected, screen_options, window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the color picker failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "color picker", cx);
 }
 
 /// The text boxes, in the order `SetColor` fills them.
@@ -227,12 +223,8 @@ struct AreaImages {
     slider: Arc<RenderImage>,
 }
 
-fn render_image(width: u32, height: u32, mut rgba: Vec<u8>) -> Arc<RenderImage> {
-    for px in rgba.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-    }
-    let image = image::RgbaImage::from_raw(width, height, rgba).unwrap_or_else(|| image::RgbaImage::new(1, 1));
-    Arc::new(RenderImage::new([image::Frame::new(image)]))
+fn render_image(width: u32, height: u32, rgba: Vec<u8>) -> Arc<RenderImage> {
+    sharex_ui::to_render_image(image::RgbaImage::from_raw(width, height, rgba).unwrap_or_else(|| image::RgbaImage::new(1, 1)))
 }
 
 pub struct ColorPickerWindow {
@@ -334,9 +326,7 @@ impl ColorPickerWindow {
                 continue;
             }
             let text = field_text(field, self.color);
-            if state.read(cx).value() != text.as_str() {
-                state.set_text(text, window, cx);
-            }
+            state.set_text_if_changed(text, window, cx);
         }
     }
 
@@ -819,7 +809,6 @@ impl Layout {
     }
 }
 
-/// `Border.tool-panel`.
 impl Render for ColorPickerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);

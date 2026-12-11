@@ -224,11 +224,7 @@ fn same_mode(a: &ImageKey, b: &ImageKey) -> bool {
 
 /// Renders `key` at `size` as GPUI's BGRA image, off the UI thread.
 fn render_image(key: ImageKey, size: (u32, u32)) -> Arc<RenderImage> {
-    let mut img = key.render(size.0, size.1);
-    for px in img.chunks_exact_mut(4) {
-        px.swap(0, 2);
-    }
-    Arc::new(RenderImage::new([image::Frame::new(img)]))
+    sharex_ui::to_render_image(key.render(size.0, size.1))
 }
 
 pub struct MonitorTestWindow {

@@ -235,9 +235,7 @@ impl OptionsWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let text = field.format(field.get(&self.options));
-                if state.read(cx).value() != text.as_str() {
-                    state.set_text(text, window, cx);
-                }
+                state.set_text_if_changed(text, window, cx);
             }
             _ => {}
         }

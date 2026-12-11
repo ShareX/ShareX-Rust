@@ -4,7 +4,7 @@
 use super::{card, close, dialog_button, line_box};
 use sharex_ui::fonts::TextFont as _;
 use gpui::{
-    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Bounds, Context, FocusHandle, FontWeight,
+    div, prelude::FluentBuilder, px, size, AnyElement, App, AppContext, Context, FocusHandle, FontWeight,
     InteractiveElement, IntoElement, KeyDownEvent, ParentElement, Render, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_icons::app as i;
@@ -102,11 +102,7 @@ pub fn show_migration_report(report: &MigrationReport, cx: &mut App) {
         window.activate_window();
         view
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the migration report window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "migration report window", cx);
 }
 
 /// The Migration report window: the view as a read-only, scrollable list with one Close button. Nothing is

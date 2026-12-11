@@ -10,6 +10,18 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::System::Com::{CoCreateInstance, CLSCTX_INPROC_SERVER};
 use windows::Win32::UI::Shell::{ITaskbarList3, TaskbarList, TBPF_NOPROGRESS};
 
+
+/// `s` as a NUL-terminated UTF-16 string for a Win32 call.
+pub(super) fn wide(s: impl AsRef<std::ffi::OsStr>) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
+    s.as_ref().encode_wide().chain([0]).collect()
+}
+
+/// The text of a UTF-16 buffer up to its first NUL (all of it when it has none).
+pub(super) fn from_wide(buffer: &[u16]) -> String {
+    let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
+    String::from_utf16_lossy(&buffer[..end])
+}
 /// The user's UI language (`CultureInfo.CurrentUICulture`): the user's locale name, `en` when there is none.
 pub fn system_language() -> String {
     unsafe extern "system" {
@@ -90,7 +102,7 @@ fn apply(taskbar: &ITaskbarList3, hwnd: HWND, progress: TaskbarProgress) -> wind
 /// only then. Not after a crash or a hang, which the reference never registered for.
 pub fn register_restart_after_update_or_reboot() {
     use windows_sys::Win32::System::Recovery::{RegisterApplicationRestart, RESTART_NO_CRASH, RESTART_NO_HANG};
-    let args: Vec<u16> = "-silent".encode_utf16().chain(Some(0)).collect();
+    let args = wide("-silent");
     // SAFETY: `args` is a NUL-terminated UTF-16 string that outlives the call, which copies it.
     let result = unsafe { RegisterApplicationRestart(args.as_ptr(), RESTART_NO_CRASH | RESTART_NO_HANG) };
     if result < 0 {
@@ -399,7 +411,6 @@ pub fn wheel_lines_per_notch() -> f32 {
 /// reads the same value; a missing value counts as light, as there).
 pub fn light_taskbar() -> Option<bool> {
     use windows_sys::Win32::System::Registry::{RegGetValueW, HKEY_CURRENT_USER, RRF_RT_REG_DWORD};
-    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
     let (key, value) = (wide(r"SOFTWARE\Microsoft\Windows\CurrentVersion\Themes\Personalize"), wide("SystemUsesLightTheme"));
     let mut data = 0u32;
     let mut size = size_of::<u32>() as u32;

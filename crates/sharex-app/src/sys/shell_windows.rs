@@ -2,8 +2,8 @@
 //! To folder and its shortcut (`ShortcutHelpers`, through `IShellLinkW` instead of WSH), and the shell's association
 //! change notice.
 
+use super::windows::{from_wide, wide};
 use crate::integration::Registry;
-use std::os::windows::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use windows::Win32::System::Com::{
     CoCreateInstance, CoInitializeEx, CoTaskMemFree, CoUninitialize, IPersistFile, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED, STGM_READ,
@@ -23,10 +23,6 @@ pub const AVAILABLE: bool = true;
 
 /// The native messaging host is registered in the registry, not with manifest files.
 pub const NATIVE_MESSAGING: Option<crate::integration::native_messaging::Layout> = None;
-
-fn wide(s: &str) -> Vec<u16> {
-    std::ffi::OsStr::new(s).encode_wide().chain(std::iter::once(0)).collect()
-}
 
 fn check(status: WIN32_ERROR) -> std::io::Result<()> {
     if status == ERROR_SUCCESS { Ok(()) } else { Err(std::io::Error::from_raw_os_error(status as i32)) }
@@ -64,9 +60,7 @@ impl Registry for CurrentUserRegistry {
             match status {
                 ERROR_SUCCESS => {
                     let len = (bytes as usize / 2).min(buffer.len());
-                    let text = &buffer[..len];
-                    let end = text.iter().position(|&c| c == 0).unwrap_or(text.len());
-                    return Some(String::from_utf16_lossy(&text[..end]));
+                    return Some(from_wide(&buffer[..len]));
                 }
                 ERROR_MORE_DATA if bytes > size => size = bytes,
                 _ => return None,
@@ -146,8 +140,7 @@ pub fn shortcut_target(shortcut: &Path) -> Option<String> {
         link.cast::<IPersistFile>()?.Load(&HSTRING::from(shortcut.as_os_str()), STGM_READ)?;
         let mut buffer = [0u16; 32768];
         link.GetPath(&mut buffer, std::ptr::null_mut(), 0)?;
-        let end = buffer.iter().position(|&c| c == 0).unwrap_or(buffer.len());
-        Ok(String::from_utf16_lossy(&buffer[..end]))
+        Ok(from_wide(&buffer))
     });
     match result {
         Ok(target) => Some(target),

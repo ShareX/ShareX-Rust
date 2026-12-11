@@ -1,6 +1,7 @@
 //! Display diagnostics on Windows (`DisplayDiagnosticsNative.cs`, `DisplayConfigHelper.GetDisplayTargets`): monitors,
 //! DPI, display modes and devices, the display configuration, taskbars, the cursor and the Windows version.
 
+use super::windows::{from_wide, wide};
 use super::display::Inputs;
 use crate::display_diagnostics::{
     self as dd, DisplayDevice, DisplayMode, DisplayTarget, GpuiDisplay, LogicalRect, Rect, System, Taskbar, WindowInfo,
@@ -151,15 +152,6 @@ struct NativeMonitor {
 
 fn rect(r: &RECT) -> Rect {
     Rect::from_ltrb(r.left, r.top, r.right, r.bottom)
-}
-
-fn wide(text: &str) -> Vec<u16> {
-    text.encode_utf16().chain(std::iter::once(0)).collect()
-}
-
-fn from_wide(buffer: &[u16]) -> String {
-    let end = buffer.iter().position(|c| *c == 0).unwrap_or(buffer.len());
-    String::from_utf16_lossy(&buffer[..end])
 }
 
 /// `EnumerateMonitors`.

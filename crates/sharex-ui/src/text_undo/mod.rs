@@ -82,6 +82,10 @@ pub fn number_box(state: &Entity<InputState>, cx: &mut App) {
 /// of `set_value` for text set from code.
 pub trait SetText {
     fn set_text(&self, text: impl Into<InputContent>, window: &mut Window, cx: &mut App);
+
+    /// [`set_text`](Self::set_text) only when the box doesn't already show `text`, as a box re-shows its committed
+    /// value without adding an undo step for nothing.
+    fn set_text_if_changed(&self, text: impl AsRef<str> + Into<InputContent>, window: &mut Window, cx: &mut App);
 }
 
 macro_rules! set_text {
@@ -90,6 +94,12 @@ macro_rules! set_text {
             fn set_text(&self, text: impl Into<InputContent>, window: &mut Window, cx: &mut App) {
                 self.update(cx, |s, cx| s.set_value(text, window, cx));
                 restart(self.entity_id(), cx);
+            }
+
+            fn set_text_if_changed(&self, text: impl AsRef<str> + Into<InputContent>, window: &mut Window, cx: &mut App) {
+                if self.read(cx).value() != text.as_ref() {
+                    self.set_text(text, window, cx);
+                }
             }
         }
     };

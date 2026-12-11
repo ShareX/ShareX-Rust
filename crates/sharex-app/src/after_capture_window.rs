@@ -16,8 +16,8 @@
 //!
 //! Recordings open the window in file-only mode (`show_file`), with the already-saved file path and no in-memory image.
 
+use crate::tool_style::panel_card;
 use sharex_core::files::file_stem;
-use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::image_preview::{image_preview, PreviewImage};
 use crate::state::AppState;
@@ -602,35 +602,9 @@ impl AfterCaptureWindow {
         self.accept(window, cx);
     }
 
-    fn copy_preview(&self) {
-        if let Some(preview) = &self.preview
-            && let Err(e) = sharex_core::clipboard::copy_image(preview.source())
-        {
-            log::error!("{e:#}");
-        }
-    }
-
     /// `Image.ContextMenu`: Copy preview image.
     fn open_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let view = cx.entity().downgrade();
-        let copy = view.clone();
-        let menu = cx.new(|_| {
-            FlyoutMenu::context(
-                "after-capture-preview-menu",
-                move |_| {
-                    let copy = copy.clone();
-                    vec![sharex_ui::flyout::FlyoutEntry::item(tr(m::AfterCaptureWindow_CopyPreviewImage), "", move |cx| {
-                        let _ = copy.update(cx, |v, _| v.copy_preview());
-                    })]
-                },
-                move |_, cx| {
-                    let _ = view.update(cx, |v, cx| {
-                        v.menu = None;
-                        cx.notify();
-                    });
-                },
-            )
-        });
+        let menu = crate::image_preview::preview_menu("after-capture-preview-menu", tr(m::AfterCaptureWindow_CopyPreviewImage), cx.entity().downgrade(), |v| v.preview.as_ref(), |v| v.menu = None, cx);
         self.menu = Some((position, menu));
         cx.notify();
     }
@@ -954,11 +928,6 @@ impl AfterCaptureWindow {
                 let _ = entity.update(cx, |this, cx| this.open_menu(position, cx));
             }))
     }
-}
-
-/// `Border.panel-card`: the panel background, a 1px border and radius 6.
-fn panel_card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
 
 /// A section's `StackPanel` (a title over its items, `Spacing` 2 or 4) as Avalonia lays it out in the outer one: each

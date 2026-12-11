@@ -57,11 +57,7 @@ pub fn show(file: Option<PathBuf>, task: TaskSettings, cx: &mut App) {
             view
         })
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Animated GIF trimmer failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Animated GIF trimmer", cx);
 }
 
 /// The words for a trimmer error, localized when it is one of the trimmer's own.
@@ -77,12 +73,9 @@ fn error_text(e: &anyhow::Error) -> String {
 }
 
 /// An RGBA frame as GPUI's BGRA image.
-fn to_render_image(mut image: image::RgbaImage) -> (Arc<RenderImage>, (u32, u32)) {
-    for px in image.as_chunks_mut::<4>().0 {
-        px.swap(0, 2);
-    }
+fn to_render_image(image: image::RgbaImage) -> (Arc<RenderImage>, (u32, u32)) {
     let size = image.dimensions();
-    (Arc::new(RenderImage::new([image::Frame::new(image)])), size)
+    (sharex_ui::to_render_image(image), size)
 }
 
 /// When frame boundary `index` is, in seconds; the end of the GIF past its last frame.
@@ -336,9 +329,7 @@ impl GifTrimmerWindow {
             (self.height_text.clone(), if h > 0 { h.to_string() } else { String::new() }),
         ];
         for (state, text) in texts {
-            if state.read(cx).value() != text.as_str() {
-                state.set_text(text, window, cx);
-            }
+            state.set_text_if_changed(text, window, cx);
         }
     }
 

@@ -894,31 +894,9 @@ pub fn account_editors(accounts: Accounts, index: usize) -> Vec<Editor> {
         .collect()
 }
 
-/// The value at `path`, `Null` when the settings hold none.
-pub fn get(config: &UploadersConfig, path: &[Step]) -> Value {
-    fields::get(config, path)
-}
-
-pub fn get_bool(config: &UploadersConfig, path: &[Step]) -> bool {
-    fields::get_bool(config, path)
-}
-
-/// The text at `path`, empty for `null`.
-pub fn get_text(config: &UploadersConfig, path: &[Step]) -> String {
-    fields::get_text(config, path)
-}
-
-pub fn get_number(config: &UploadersConfig, path: &[Step]) -> f64 {
-    fields::get_number(config, path)
-}
-
+pub(crate) use fields::{get, get_bool, get_number, get_text};
 #[cfg(test)]
-fn at<'a>(value: &'a Value, path: &[Step]) -> Option<&'a Value> {
-    path.iter().try_fold(value, |v, step| match step {
-        Step::Key(key) => v.get(*key),
-        Step::Index(index) => v.get(*index),
-    })
-}
+use fields::at_value as at;
 
 fn json_pointer(path: &[Step]) -> String {
     let mut out = String::new();

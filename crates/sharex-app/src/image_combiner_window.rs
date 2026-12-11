@@ -53,11 +53,7 @@ pub fn show(files: Vec<PathBuf>, task: TaskSettings, cx: &mut App) {
             view
         })
     });
-    sharex_ui::when_open(opened, cx, move |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Image combiner window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Image combiner window", cx);
 }
 
 /// `TaskHelpers.CombineImages(imageFiles, orientation)`: the task list's Combine images submenu. Combines `files`
@@ -234,9 +230,7 @@ impl ImageCombinerWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = self.number(number).max(0).to_string();
-                if state.read(cx).value() != value.as_str() {
-                    state.set_text(value, window, cx);
-                }
+                state.set_text_if_changed(value, window, cx);
             }
             _ => {}
         }
@@ -655,15 +649,7 @@ impl ImageCombinerWindow {
 /// Writes the options back where they came from (C# shares `ImageCombinerOptions` with the task settings): the
 /// hotkey's own tools settings, or the default task settings.
 fn save_options(task: &TaskSettings, options: &ImageCombinerOptions, cx: &mut App) {
-    let state = AppState::get_mut(cx);
-    if !task.is_using_default_settings()
-        && !task.use_default_tools_settings
-        && let Some(h) = state.hotkeys.hotkeys.iter_mut().find(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings)
-    {
-        h.task_settings.set_image_combiner_options(options);
-        return;
-    }
-    state.config.default_task_settings.set_image_combiner_options(options);
+    AppState::get_mut(cx).tools_owner_mut(task).set_image_combiner_options(options);
 }
 
 impl Render for ImageCombinerWindow {

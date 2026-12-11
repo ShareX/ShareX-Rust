@@ -43,7 +43,7 @@ use gpui::{
     px, AnyWindowHandle, App, AvailableSpace, BorderStyle, Bounds, BoxShadow, Context, Corners, Div, Edges, Element,
     ElementId, Entity, FocusHandle, Focusable, Global, GlobalElementId, InspectorElementId, InteractiveElement,
     IntoElement, KeyDownEvent, LayoutId, MouseButton, MouseDownEvent, ParentElement, Pixels, Point, ScrollHandle,
-    StatefulInteractiveElement, Style, Styled, WeakEntity, WeakFocusHandle, Window,
+    StatefulInteractiveElement, Styled, WeakEntity, WeakFocusHandle, Window,
 };
 use sharex_theme::{Palette, Rgba8};
 use std::cell::RefCell;
@@ -690,7 +690,7 @@ impl Element for Probe {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let style = Style { position: gpui::Position::Absolute, ..Style::default() };
+        let style = crate::element::absolute_style();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -759,7 +759,7 @@ impl Element for FocusMark {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let style = Style { position: gpui::Position::Absolute, inset: Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
+        let style = crate::element::cover_style();
         (window.request_layout(style, [], cx), ())
     }
 

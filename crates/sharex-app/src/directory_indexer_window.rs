@@ -71,11 +71,7 @@ pub fn show(cx: &mut App) {
             view
         })
     });
-    sharex_ui::when_open(opened, cx, move |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Directory indexer window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Directory indexer window", cx);
 }
 
 /// `UploadManager.IndexFolder()`: asks for a folder, then indexes and uploads it with the default task settings
@@ -439,9 +435,7 @@ impl DirectoryIndexerWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = self.settings.max_depth_level.to_string();
-                if state.read(cx).value() != value.as_str() {
-                    state.set_text(value, window, cx);
-                }
+                state.set_text_if_changed(value, window, cx);
             }
             _ => {}
         }
@@ -910,9 +904,6 @@ fn notice(icon_key: &'static str, text: &'static str, p: &Palette) -> gpui::Div 
     )
 }
 
-/// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
-/// `TextBlock.section-heading`: 15px in the text color.
-/// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
 impl Render for DirectoryIndexerWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);

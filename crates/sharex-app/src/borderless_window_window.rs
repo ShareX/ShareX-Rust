@@ -60,11 +60,7 @@ pub fn show(task: &TaskSettings, cx: &mut App) {
             this
         })
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Borderless window tool failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Borderless window tool", cx);
 }
 
 /// `MakeActiveWindowBorderless`: the foreground window, with the task's Keep taskbar visible.
@@ -311,8 +307,6 @@ impl BorderlessWindow {
     }
 }
 
-/// `Border.tool-panel`.
-/// `TextBlock.section-heading`.
 /// `TextBlock.row-label` in the 100px column.
 fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().w(px(100.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)

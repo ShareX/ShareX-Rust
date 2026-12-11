@@ -117,11 +117,7 @@ pub fn show(report: ErrorReport, cx: &mut App) {
         crate::platform::set_topmost(window, true);
         cx.new(|cx| ErrorWindow::new(report, window, cx))
     });
-    sharex_ui::when_open(opened, cx, move |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the error window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "error window", cx);
 }
 
 pub struct ErrorWindow {
@@ -318,26 +314,7 @@ mod tests {
     use sharex_uploaders::UploadResult;
 
     fn task() -> TaskItem {
-        TaskItem {
-            id: 1,
-            file_name: "a.png".into(),
-            file_path: None,
-            url: None,
-            status: sharex_core::TaskStatus::Failed,
-            error: None,
-            image: None,
-            thumbnail_file: None,
-            started: chrono::Local::now(),
-            data_kind: sharex_uploaders::DataKind::Image,
-            host: String::new(),
-            thumbnail_url: None,
-            deletion_url: None,
-            shortened_url: None,
-            progress: None,
-            upload_cancel: None,
-            downloading: false,
-            upload_result: None,
-        }
+        TaskItem::new(1, "a.png".into(), None, sharex_uploaders::DataKind::Image, sharex_core::TaskStatus::Failed, None)
     }
 
     #[test]

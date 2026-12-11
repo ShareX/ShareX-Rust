@@ -125,23 +125,17 @@ impl ImageEffectsWindow {
             return;
         }
         let current = self.model.selected_effect_index();
-        let target = match (e.keystroke.key.as_str(), current) {
-            ("up", Some(i)) => i.saturating_sub(1),
-            ("down", Some(i)) => (i + 1).min(count - 1),
-            ("up" | "down" | "home", None) | ("home", _) => 0,
-            ("end", _) => count - 1,
-            ("space", Some(_)) => {
-                // The item's check box toggles with Space.
-                if let Some(effect) = self.model.effect_mut() {
-                    let on = effect.enabled();
-                    effect.set_enabled(!on);
-                }
-                self.options_changed(window, cx);
-                cx.stop_propagation();
-                return;
+        if e.keystroke.key == "space" && current.is_some() {
+            // The item's check box toggles with Space.
+            if let Some(effect) = self.model.effect_mut() {
+                let on = effect.enabled();
+                effect.set_enabled(!on);
             }
-            _ => return,
-        };
+            self.options_changed(window, cx);
+            cx.stop_propagation();
+            return;
+        }
+        let Some(target) = sharex_ui::focus::list_step(&e.keystroke.key, false, count, current) else { return };
         if current != Some(target) {
             sharex_ui::focus::moved_without_adorner(window, cx);
         }

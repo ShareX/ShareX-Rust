@@ -99,27 +99,13 @@ pub fn start_stop(task: TaskSettings, cx: &mut App) {
 
 /// The capture settings `task` reads its options from (`CaptureSettingsReference`).
 fn stored_options(task: &TaskSettings, cx: &App) -> ScrollingCaptureOptions {
-    let state = AppState::get(cx);
-    if !task.is_using_default_settings()
-        && !task.use_default_capture_settings
-        && let Some(h) = state.hotkeys.hotkeys.iter().find(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_capture_settings)
-    {
-        return h.task_settings.capture().scrolling_capture_options;
-    }
-    state.config.default_task_settings.capture().scrolling_capture_options
+    AppState::get(cx).capture_owner(task).capture().scrolling_capture_options
 }
 
 /// Writes the options back where [`stored_options`] reads them.
 fn save_options(task: &TaskSettings, options: &ScrollingCaptureOptions, cx: &mut App) {
-    let state = AppState::get_mut(cx);
-    if !task.is_using_default_settings()
-        && !task.use_default_capture_settings
-        && let Some(h) = state.hotkeys.hotkeys.iter_mut().find(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_capture_settings)
-    {
-        h.task_settings.capture_settings.get_or_insert_with(Default::default).scrolling_capture_options = options.clone();
-        return;
-    }
-    state.config.default_task_settings.capture_settings.get_or_insert_with(Default::default).scrolling_capture_options = options.clone();
+    let settings = AppState::get_mut(cx).capture_owner_mut(task);
+    settings.capture_settings.get_or_insert_with(Default::default).scrolling_capture_options = options.clone();
 }
 
 /// The loop's options from the settings, clamped to the Options overlay's ranges.
@@ -247,7 +233,7 @@ fn tiles(image: &RgbaImage) -> Vec<Tile> {
         .map(|y| {
             let height = TILE_ROWS.min(h - y);
             let strip = image::imageops::crop_imm(image, 0, y, w, height).to_image();
-            Tile { image: crate::main_window::thumbnails::to_render_image(strip), y, height }
+            Tile { image: sharex_ui::to_render_image(strip), y, height }
         })
         .collect()
 }
@@ -594,9 +580,7 @@ impl ScrollingCaptureWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = number.clamp(number.get(&self.draft)).to_string();
-                if state.read(cx).value() != value.as_str() {
-                    state.set_text(value, window, cx);
-                }
+                state.set_text_if_changed(value, window, cx);
             }
             _ => {}
         }
@@ -875,9 +859,7 @@ impl ScrollingCaptureWindow {
 
 /// How wide `text` is in the theme's 13px font at Normal weight, rounded up.
 fn text_width(text: &str, window: &Window, cx: &App) -> f32 {
-    let font = gpui::Font { weight: FontWeight::NORMAL, ..sharex_ui::fonts::font(Theme::get(cx).font_family) };
-    let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-    f32::from(window.text_system().layout_line(text, px(13.0), &[run], None).width).ceil()
+    sharex_ui::fields::text_width(text, Theme::get(cx).font_family, FontWeight::NORMAL, 13.0, window)
 }
 
 /// `Button.compact`: 34 high, padding 10,4, an icon and a `TextBlock` 7 apart. The icon takes the button's

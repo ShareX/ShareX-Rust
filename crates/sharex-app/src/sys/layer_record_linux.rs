@@ -50,11 +50,6 @@ pub fn floating_bar_kind(
     }))
 }
 
-/// Whether `error` indicates the Wayland compositor does not advertise `wlr-layer-shell`.
-pub fn unsupported(error: &anyhow::Error) -> bool {
-    error.is::<gpui::layer_shell::LayerShellNotSupportedError>()
-}
-
 /// Restricts pointer/touch input on a layer surface to `rects` (window-local logical pixels).
 /// Passing `Some(&[])` makes the entire surface click-through.
 pub fn set_input_region(window: &gpui::Window, rects: Option<&[gpui::Bounds<gpui::Pixels>]>) {

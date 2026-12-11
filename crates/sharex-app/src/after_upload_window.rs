@@ -8,7 +8,7 @@
 //!
 //! A left press on the preview shows its image in the image viewer (`ImageViewerWindowIntegration.ShowImage`).
 
-use sharex_ui::border::ScaledBorder;
+use crate::tool_style::panel_card;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::image_preview::{image_preview, PreviewImage};
@@ -270,11 +270,7 @@ pub fn show(task: TaskItem, upload_ms: Option<u128>, auto_close: bool, cx: &mut 
         window.set_window_title(&title);
         cx.new(|cx| AfterUploadWindow::new(task, formats, auto_close, window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the After upload window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "After upload window", cx);
 }
 
 pub struct AfterUploadWindow {
@@ -366,10 +362,8 @@ impl AfterUploadWindow {
     }
 
     fn copy_image(&self) {
-        if let Some(preview) = &self.preview
-            && let Err(e) = sharex_core::clipboard::copy_image(preview.source())
-        {
-            log::error!("{e:#}");
+        if let Some(preview) = &self.preview {
+            preview.copy_to_clipboard();
         }
     }
 
@@ -411,14 +405,7 @@ impl AfterUploadWindow {
         if self.formats.is_empty() || m.control || m.alt || m.platform || m.shift {
             return;
         }
-        let last = self.formats.len() - 1;
-        let target = match (e.keystroke.key.as_str(), self.selected) {
-            ("up", Some(i)) => i.saturating_sub(1),
-            ("down", Some(i)) => (i + 1).min(last),
-            ("up" | "down" | "home", None) | ("home", _) => 0,
-            ("end", _) => last,
-            _ => return,
-        };
+        let Some(target) = sharex_ui::focus::list_step(&e.keystroke.key, false, self.formats.len(), self.selected) else { return };
         // `ListBox` moves the focus to the next item with the arrow keys, without the focus adorner (`Focus()`).
         if self.selected != Some(target) {
             sharex_ui::focus::moved_without_adorner(window, cx);
@@ -429,25 +416,7 @@ impl AfterUploadWindow {
 
     /// `Image.ContextMenu`: Copy preview image.
     fn open_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let view = cx.entity().downgrade();
-        let copy = view.clone();
-        let menu = cx.new(|_| {
-            FlyoutMenu::context(
-                "after-upload-preview-menu",
-                move |_| {
-                    let copy = copy.clone();
-                    vec![sharex_ui::flyout::FlyoutEntry::item(tr(m::AfterUploadWindow_CopyPreviewImage), "", move |cx| {
-                        let _ = copy.update(cx, |v, _| v.copy_image());
-                    })]
-                },
-                move |_, cx| {
-                    let _ = view.update(cx, |v, cx| {
-                        v.menu = None;
-                        cx.notify();
-                    });
-                },
-            )
-        });
+        let menu = crate::image_preview::preview_menu("after-upload-preview-menu", tr(m::AfterUploadWindow_CopyPreviewImage), cx.entity().downgrade(), |v| v.preview.as_ref(), |v| v.menu = None, cx);
         self.menu = Some((position, menu));
         cx.notify();
     }
@@ -665,11 +634,6 @@ impl AfterUploadWindow {
     }
 }
 
-/// `Border.panel-card`: the panel background, a 1px border and radius 6.
-fn panel_card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
-}
-
 /// `Stretch="Uniform"`: the largest rectangle with the image's aspect ratio inside `area`, centred.
 pub fn uniform(area: Bounds<Pixels>, width: f32, height: f32) -> Bounds<Pixels> {
     let (aw, ah) = (f32::from(area.size.width).max(0.0), f32::from(area.size.height).max(0.0));
@@ -754,24 +718,8 @@ mod tests {
 
     fn task(url: &str) -> TaskItem {
         TaskItem {
-            id: 1,
-            file_name: "shot.png".into(),
-            file_path: Some(PathBuf::from("/shots/2026/shot.png")),
             url: (!url.is_empty()).then(|| url.to_string()),
-            status: TaskStatus::Completed,
-            error: None,
-            image: None,
-            thumbnail_file: None,
-            started: chrono::Local::now(),
-            data_kind: DataKind::Image,
-            host: String::new(),
-            thumbnail_url: None,
-            deletion_url: None,
-            shortened_url: None,
-            progress: None,
-            upload_cancel: None,
-            downloading: false,
-            upload_result: None,
+            ..TaskItem::new(1, "shot.png".into(), Some(PathBuf::from("/shots/2026/shot.png")), DataKind::Image, TaskStatus::Completed, None)
         }
     }
 

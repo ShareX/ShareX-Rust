@@ -817,7 +817,7 @@ impl ImageEffectsWindow {
                 path.set_file_name(name);
             }
             let target = path.clone();
-            let saved = sharex_ui::large_stack::spawn_fallible("image-effects-save", move || save_result(&image, &target)).await;
+            let saved = sharex_ui::large_stack::spawn_fallible("image-effects-save", move || sharex_imaging::save_image(&image, &target)).await;
             let _ = this.update(cx, |this, cx| {
                 match saved {
                     Ok(()) => {
@@ -946,10 +946,6 @@ impl ImageEffectsWindow {
 
 /// `SaveImage`: the result in the format its extension names, flattened onto white for the formats without alpha
 /// (JPEG, BMP), which the image crate would refuse an RGBA image for.
-fn save_result(image: &RgbaImage, path: &Path) -> anyhow::Result<()> {
-    sharex_imaging::save_image(image, path)
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -968,7 +964,7 @@ mod tests {
         let image = RgbaImage::from_pixel(4, 3, image::Rgba([10, 20, 30, 128]));
         for name in ["a.jpg", "a.bmp", "a.png"] {
             let path = dir.join(name);
-            save_result(&image, &path).unwrap();
+            sharex_imaging::save_image(&image, &path).unwrap();
             assert_eq!(image::open(&path).unwrap().width(), 4, "{name}");
         }
         let _ = std::fs::remove_dir_all(&dir);

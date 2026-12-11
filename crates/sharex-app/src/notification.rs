@@ -1588,7 +1588,7 @@ fn show_window(config: NotificationConfig, preview: Option<Arc<RenderImage>>, pl
     sharex_ui::when_open(opened, cx, move |opened, cx| match opened {
         Ok(_) => {}
         Err(e) => {
-            let (fall_back, remember_refused) = fallback_action(fallback.is_some(), crate::sys::layer_toast::unsupported(&e));
+            let (fall_back, remember_refused) = fallback_action(fallback.is_some(), sharex_region::layer_shell_unsupported(&e));
             if remember_refused {
                 // No layer-shell: this and the later toasts go to the desktop's notification service.
                 log::warn!("the compositor has no layer-shell; notifications go to the desktop from now on");

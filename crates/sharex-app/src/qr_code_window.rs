@@ -57,11 +57,7 @@ pub fn show(start: Start, cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| QrCodeWindow::new(start, window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the QR code window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "QR code window", cx);
 }
 
 /// `QRCodeScanMode`.
@@ -151,7 +147,7 @@ impl QrCodeWindow {
                 }
                 this.preview = image.map(|i| {
                     let i = Arc::new(i);
-                    (crate::main_window::thumbnails::to_render_image((*i).clone()), i)
+                    (sharex_ui::to_render_image((*i).clone()), i)
                 });
                 cx.notify();
             });

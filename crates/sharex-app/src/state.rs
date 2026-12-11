@@ -86,6 +86,58 @@ pub fn watch_save_failures(cx: &mut App) {
 }
 
 impl AppState {
+    /// `ToolsSettingsReference`: the settings whose tools settings `task` uses, the hotkey's own tools settings when
+    /// it has them, else the default task settings.
+    pub(crate) fn tools_owner(&self, task: &TaskSettings) -> &TaskSettings {
+        match self.own_tools_hotkey(task) {
+            Some(i) => &self.hotkeys.hotkeys[i].task_settings,
+            None => &self.config.default_task_settings,
+        }
+    }
+
+    /// [`tools_owner`](Self::tools_owner), to change.
+    pub(crate) fn tools_owner_mut(&mut self, task: &TaskSettings) -> &mut TaskSettings {
+        match self.own_tools_hotkey(task) {
+            Some(i) => &mut self.hotkeys.hotkeys[i].task_settings,
+            None => &mut self.config.default_task_settings,
+        }
+    }
+
+    /// `CaptureSettingsReference`: the settings whose capture settings `task` uses, the hotkey's own capture settings
+    /// when it has them, else the default task settings.
+    pub(crate) fn capture_owner(&self, task: &TaskSettings) -> &TaskSettings {
+        match self.own_capture_hotkey(task) {
+            Some(i) => &self.hotkeys.hotkeys[i].task_settings,
+            None => &self.config.default_task_settings,
+        }
+    }
+
+    /// [`capture_owner`](Self::capture_owner), to change.
+    pub(crate) fn capture_owner_mut(&mut self, task: &TaskSettings) -> &mut TaskSettings {
+        match self.own_capture_hotkey(task) {
+            Some(i) => &mut self.hotkeys.hotkeys[i].task_settings,
+            None => &mut self.config.default_task_settings,
+        }
+    }
+
+    /// The hotkey whose own tools settings `task` uses, if any.
+    fn own_tools_hotkey(&self, task: &TaskSettings) -> Option<usize> {
+        self.own_hotkey(task, |t| t.use_default_tools_settings)
+    }
+
+    /// The hotkey whose own capture settings `task` uses, if any.
+    pub(crate) fn own_capture_hotkey(&self, task: &TaskSettings) -> Option<usize> {
+        self.own_hotkey(task, |t| t.use_default_capture_settings)
+    }
+
+    /// The hotkey `task` came from, when neither uses the default settings for a part (`uses_default`).
+    fn own_hotkey(&self, task: &TaskSettings, uses_default: impl Fn(&TaskSettings) -> bool) -> Option<usize> {
+        if task.is_using_default_settings() || uses_default(task) {
+            return None;
+        }
+        self.hotkeys.hotkeys.iter().position(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !uses_default(&h.task_settings))
+    }
+
     pub fn load(paths: AppPaths) -> Self {
         let backup = paths.backup_folder();
         // `HelpersOptions.ShareXSpecialFolders`: `%ShareXImageEffects%` in image effect paths.

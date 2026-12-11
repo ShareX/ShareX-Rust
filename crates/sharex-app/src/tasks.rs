@@ -1595,26 +1595,7 @@ mod tests {
     }
 
     fn item(file_path: Option<PathBuf>) -> TaskItem {
-        TaskItem {
-            id: 1,
-            file_name: "auto.png".into(),
-            file_path,
-            url: None,
-            status: TaskStatus::Working,
-            error: None,
-            image: None,
-            thumbnail_file: None,
-            started: chrono::Local::now(),
-            data_kind: sharex_uploaders::DataKind::Image,
-            host: String::new(),
-            thumbnail_url: None,
-            deletion_url: None,
-            shortened_url: None,
-            progress: None,
-            upload_cancel: None,
-            downloading: false,
-            upload_result: None,
-        }
+        TaskItem::new(1, "auto.png".into(), file_path, sharex_uploaders::DataKind::Image, TaskStatus::Working, None)
     }
 
     #[test]

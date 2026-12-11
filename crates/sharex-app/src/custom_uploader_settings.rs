@@ -2,6 +2,7 @@
 //! (search, new, import, duplicate, export, remove, export all, clear all) and the editor of the selected uploader
 //! with its Overview, Request, Body, Response and Test sections. Changes apply immediately.
 
+use crate::tool_style::{card, card_title};
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
@@ -870,9 +871,7 @@ impl CustomUploaderSettings {
         let text = syntax_test_result(&info, &syntax.read(cx).value());
         let result = result.clone();
         // An edit that leaves the result as it was keeps its text (and a selection in it).
-        if result.read(cx).value() != text.as_str() {
-            result.set_text(text, window, cx);
-        }
+        result.set_text_if_changed(text, window, cx);
         cx.notify();
     }
 
@@ -967,14 +966,6 @@ impl CustomUploaderSettings {
 }
 
 // --- Rendering ---
-
-fn card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0)).p(px(12.0)).flex().flex_col()
-}
-
-fn card_title(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
-    div().text_size(px(14.0)).font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text)).child(text.into())
-}
 
 fn field_label(text: impl Into<SharedString>, p: &Palette) -> gpui::Div {
     div().text_size(px(12.0)).text_color(hsla(p.text_secondary)).child(text.into())

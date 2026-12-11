@@ -136,11 +136,7 @@ pub fn show(cx: &mut App) {
             this
         })
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Inspect window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Inspect window", cx);
 }
 
 /// The Select window list's key for `sharex_ui::dismiss`.
@@ -756,7 +752,6 @@ impl InspectWindow {
     }
 }
 
-/// `Border.tool-panel` without its padding: `Background.Panel`, a 1px border and radius 4.
 /// `TextBlock.section-heading`: 15px.
 fn section_heading(text: String) -> gpui::Div {
     div().text_size(px(15.0)).child(text)

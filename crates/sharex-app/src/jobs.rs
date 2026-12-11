@@ -880,16 +880,14 @@ pub fn save_region_options(task: &TaskSettings, o: &sharex_region::RegionOptions
         rc.toolbar_position = sharex_core::drawing::DPoint { x, y };
     };
     let state = AppState::get_mut(cx);
-    if task.is_using_default_settings() || task.use_default_capture_settings {
-        let capture = state.config.default_task_settings.capture_settings.get_or_insert_with(Default::default);
-        apply(&mut capture.region_capture_options);
-        return;
-    }
-    // A hotkey with its own capture settings: the one this task came from.
-    if let Some(h) = state.hotkeys.hotkeys.iter_mut().find(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_capture_settings) {
-        let capture = h.task_settings.capture_settings.get_or_insert_with(Default::default);
-        apply(&mut capture.region_capture_options);
-    }
+    let settings = if task.is_using_default_settings() || task.use_default_capture_settings {
+        &mut state.config.default_task_settings
+    } else {
+        // A hotkey with its own capture settings: the one this task came from; none, and nothing is kept.
+        let Some(i) = state.own_capture_hotkey(task) else { return };
+        &mut state.hotkeys.hotkeys[i].task_settings
+    };
+    apply(&mut settings.capture_settings.get_or_insert_with(Default::default).region_capture_options);
 }
 
 /// Draws the visible cursor into the screenshot (`CursorData.DrawCursor`).
@@ -1001,13 +999,11 @@ fn transparent_region_in(task: TaskSettings, restore_main_window: bool, cx: &mut
 pub fn editor_options_saver(task: Option<TaskSettings>) -> sharex_editor::OptionsCallback {
     std::rc::Rc::new(move |o: &sharex_annotate::EditorOptions, cx: &mut App| {
         let state = AppState::get_mut(cx);
-        if let Some(task) = task.as_ref().filter(|t| !t.is_using_default_settings() && !t.use_default_tools_settings) {
-            if let Some(h) = state.hotkeys.hotkeys.iter_mut().find(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings) {
-                h.task_settings.set_image_editor_options(o);
-                return;
-            }
-        }
-        state.config.default_task_settings.set_image_editor_options(o);
+        let settings = match task.as_ref() {
+            Some(task) => state.tools_owner_mut(task),
+            None => &mut state.config.default_task_settings,
+        };
+        settings.set_image_editor_options(o);
     })
 }
 

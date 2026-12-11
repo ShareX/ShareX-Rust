@@ -35,12 +35,7 @@ pub fn render_image(key: &'static str, color: Rgba8, size_px: f32, dx: f32, dy: 
     map.entry(cache_key)
         .or_insert_with(|| {
             let bmp = sharex_icons::rasterize_at(key, pack, dark, [color.r, color.g, color.b, color.a], size_px, dx, dy)?;
-            let mut data = bmp.rgba;
-            for p in data.chunks_exact_mut(4) {
-                p.swap(0, 2);
-            }
-            let buffer = image::RgbaImage::from_raw(bmp.width, bmp.height, data)?;
-            Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
+            Some(crate::to_render_image(image::RgbaImage::from_raw(bmp.width, bmp.height, bmp.rgba)?))
         })
         .clone()
 }

@@ -4,7 +4,7 @@
 //! `sharex_ui::text_area::wrap_room`, `clipped_wrapping` or `text_area_box` (told that it wraps), which give it that
 //! margin back.
 
-use std::path::{Path, PathBuf};
+mod common;
 
 /// Wrapping text areas drawn without the margin given back, each with why: the file (relative to `crates/`) and the
 /// state's name.
@@ -17,19 +17,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
 ];
 
 const WRAPS: &[&str] = &["text_area::wrap_room(", "text_area::clipped_wrapping(", "text_area_box("];
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if path.file_name().is_some_and(|n| n != "target" && n != "tests") {
-                rust_files(&path, out);
-            }
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
 
 /// The name a statement's line gives the state it makes: `let log = …`, `text = Some(…)`, `field: …`.
 fn state_name(line: &str) -> Option<&str> {
@@ -151,14 +138,8 @@ fn a_text_area_box_counts_only_when_told_it_wraps() {
 
 #[test]
 fn every_wrapping_text_area_wraps_at_its_room() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(crates).unwrap().flatten() {
-        let src = entry.path().join("src");
-        if src.is_dir() {
-            rust_files(&src, &mut files);
-        }
-    }
+    let crates = common::crates_dir();
+    let files = common::all_crate_sources();
     let (mut checked, mut missing) = (0, Vec::new());
     for file in files {
         let rel = file.strip_prefix(crates).unwrap().to_string_lossy().replace('\\', "/");

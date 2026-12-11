@@ -13,7 +13,7 @@
 //! follows it. A destination the user picked here is also this upload's explicit destination, so it wins over the
 //! destination routes (which the reference doesn't have); the one the task already had leaves them in charge. The window is 900 by 560 (at least 720 by 460), resizable, on top and centred on the screen.
 
-use sharex_ui::border::ScaledBorder;
+use crate::tool_style::panel_card;
 use sharex_ui::fonts::TextFont as _;
 use crate::image_preview::{image_preview, PreviewImage};
 use crate::state::AppState;
@@ -346,35 +346,9 @@ impl BeforeUploadWindow {
         }
     }
 
-    fn copy_preview(&self) {
-        if let Some(preview) = &self.preview
-            && let Err(e) = sharex_core::clipboard::copy_image(preview.source())
-        {
-            log::error!("{e:#}");
-        }
-    }
-
     /// `Image.ContextMenu`: Copy preview image.
     fn open_menu(&mut self, position: Point<Pixels>, cx: &mut Context<Self>) {
-        let view = cx.entity().downgrade();
-        let copy = view.clone();
-        let menu = cx.new(|_| {
-            FlyoutMenu::context(
-                "before-upload-preview-menu",
-                move |_| {
-                    let copy = copy.clone();
-                    vec![sharex_ui::flyout::FlyoutEntry::item(tr(m::BeforeUploadWindow_CopyPreviewImage), "", move |cx| {
-                        let _ = copy.update(cx, |v, _| v.copy_preview());
-                    })]
-                },
-                move |_, cx| {
-                    let _ = view.update(cx, |v, cx| {
-                        v.menu = None;
-                        cx.notify();
-                    });
-                },
-            )
-        });
+        let menu = crate::image_preview::preview_menu("before-upload-preview-menu", tr(m::BeforeUploadWindow_CopyPreviewImage), cx.entity().downgrade(), |v| v.preview.as_ref(), |v| v.menu = None, cx);
         self.menu = Some((position, menu));
         cx.notify();
     }
@@ -509,11 +483,6 @@ impl BeforeUploadWindow {
 fn picked_target(selected: Option<usize>, initial: Option<usize>, options: &[DestinationOption], task: &TaskSettings, config: &UploadersConfig) -> Option<RouteTarget> {
     let index = selected.filter(|i| Some(*i) != initial)?;
     options.get(index)?.route_target(task, config)
-}
-
-/// `Border.panel-card`: the panel background, a 1px border and radius 6.
-fn panel_card(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
 
 impl Render for BeforeUploadWindow {

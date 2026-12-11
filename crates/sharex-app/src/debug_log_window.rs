@@ -130,7 +130,7 @@ impl DebugLogWindow {
     /// `OnLoadedAssembliesClick`. ShareX's crates are built into the executable, so it is the one module loaded
     /// from the startup folder.
     fn log_loaded_assemblies(&mut self) {
-        let name = std::env::current_exe().ok().and_then(|p| p.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
+        let name = std::env::current_exe().map(sharex_core::files::file_name).unwrap_or_default();
         log::info!("Loaded assemblies:\n{name}");
     }
 

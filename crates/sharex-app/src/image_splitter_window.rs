@@ -37,11 +37,7 @@ pub fn show(cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| ImageSplitterWindow::new(window, cx))
     });
-    sharex_ui::when_open(opened, cx, move |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Image splitter window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Image splitter window", cx);
 }
 
 /// The image, the output folder and the grid (`ImageFilePath`, `OutputFolderPath`, `ColumnCount`, `RowCount`).
@@ -82,11 +78,6 @@ impl SplitterState {
     pub fn grid_size_text(&self) -> String {
         tr(s::ImageSplitterViewModel_Grid_size).replace("{0}", &self.columns.to_string()).replace("{1}", &self.rows.to_string())
     }
-}
-
-/// The first dropped path that is a file (`TryGetFiles()?.OfType<IStorageFile>().FirstOrDefault()`).
-pub fn dropped_file(paths: &[PathBuf]) -> Option<&Path> {
-    paths.iter().find(|p| p.is_file()).map(PathBuf::as_path)
 }
 
 /// A number typed in the Columns or Rows box (`NumericUpDown Minimum="1" Maximum="100"`): a number outside 1 to 100,
@@ -132,9 +123,7 @@ impl ImageSplitterWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = (if is_columns { self.state.columns } else { self.state.rows }).to_string();
-                if input.read(cx).value() != value.as_str() {
-                    input.set_text(value, window, cx);
-                }
+                input.set_text_if_changed(value, window, cx);
             }
             _ => {}
         }
@@ -316,14 +305,11 @@ impl ImageSplitterWindow {
 }
 
 
-/// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
-/// `TextBlock.section-heading`: 15px in the text color.
 /// `TextBlock.row-label`: normal weight in the secondary text color.
 fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 
-/// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
 impl Render for ImageSplitterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
@@ -348,7 +334,7 @@ impl Render for ImageSplitterWindow {
             .bg(hsla(p.background_main))
             // `DragDrop.AllowDrop`: the first dropped file becomes the image.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, _, cx| {
-                if let Some(file) = dropped_file(paths.paths()) {
+                if let Some(file) = crate::drag_drop_upload::dropped_file(paths.paths()) {
                     this.state.set_image_file(file);
                     cx.notify();
                 }
@@ -468,16 +454,5 @@ mod tests {
         assert_eq!(parse_grid_count("NaN"), None);
         assert_eq!(parse_grid_count(""), None);
         assert_eq!(parse_grid_count("abc"), None);
-    }
-
-    #[test]
-    fn the_first_dropped_file_is_used() {
-        let dir = temp_dir("drop");
-        let file = dir.join("b.png");
-        std::fs::write(&file, b"x").unwrap();
-        let paths = vec![dir.clone(), dir.join("missing.png"), file.clone()];
-        assert_eq!(dropped_file(&paths), Some(file.as_path()));
-        assert_eq!(dropped_file(std::slice::from_ref(&dir)), None);
-        std::fs::remove_dir_all(dir).unwrap();
     }
 }

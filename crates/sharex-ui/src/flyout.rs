@@ -1858,16 +1858,10 @@ fn device_height(entries: &[FlyoutEntry], style: Style, d: &sharex_theme::Densit
     device_frame_height(style, d, scale) + device_list_height(entries, style, d, scale)
 }
 
-/// GPUI's rounding of an authored length to device pixels (`round_to_device_pixel`: half toward zero).
-fn device_len(v: f32, scale: f32) -> f32 {
-    let x = v * scale;
-    (x.abs() - 0.5).ceil().copysign(x)
-}
-
 /// The border and the presenter's padding, top and bottom, in device pixels ([`device_height`]).
 fn device_frame_height(style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
     let padding = style.padding(d);
-    2.0 * (crate::border::width_at(1.0, scale) * scale).round() + device_len(padding.top, scale) + device_len(padding.bottom, scale)
+    2.0 * crate::layout_round::device_stroke(1.0, scale) + crate::layout_round::device_px(padding.top, scale) + crate::layout_round::device_px(padding.bottom, scale)
 }
 
 /// For a menu that is its own window, `viewport` tall at `scale`: the list's height and the room the window leaves
@@ -1879,7 +1873,7 @@ fn own_window_scroll_space(entries: &[FlyoutEntry], style: Style, d: &sharex_the
 
 /// The scrolling list: its 4px scroller margins and the rows, in device pixels ([`device_height`]).
 fn device_list_height(entries: &[FlyoutEntry], style: Style, d: &sharex_theme::Density, scale: f32) -> f32 {
-    let len = |v: f32| device_len(v, scale);
+    let len = |v: f32| crate::layout_round::device_px(v, scale);
     2.0 * len(4.0) + entries.iter().map(|e| entry_height_with(e, style, d, scale, &len)).sum::<f32>()
 }
 
@@ -2287,7 +2281,7 @@ mod tests {
         // rounds them (GPUI alone would give the margin 1), and 1 + 1 at 100%. The sums count what is drawn.
         let d = sharex_theme::Density::default();
         let full = Style { full: true, ..Style::default() };
-        let device = |scale: f32| entry_height_with(&FlyoutEntry::Separator, full, &d, scale, &|v| device_len(v, scale));
+        let device = |scale: f32| entry_height_with(&FlyoutEntry::Separator, full, &d, scale, &|v| crate::layout_round::device_px(v, scale));
         assert_eq!(device(1.0), 2.0);
         assert_eq!(device(1.25), 3.0);
         assert_eq!(device(1.5), 4.0);

@@ -1130,12 +1130,9 @@ pub(crate) fn decode_preview_image(mut img: image::DynamicImage) -> (Arc<RenderI
     if img.width() > 4096 || img.height() > 4096 {
         img = img.resize(4096, 4096, image::imageops::FilterType::Triangle);
     }
-    let mut rgba = img.to_rgba8();
+    let rgba = img.to_rgba8();
     let (w, h) = rgba.dimensions();
-    for px in rgba.pixels_mut() {
-        px.0.swap(0, 2);
-    }
-    (Arc::new(RenderImage::new([image::Frame::new(rgba)])), w, h)
+    (sharex_ui::to_render_image(rgba), w, h)
 }
 
 /// Loads an image file for the preview, scaled down to at most 4096 pixels on a side, as a GPUI image.

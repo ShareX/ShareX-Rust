@@ -6,7 +6,10 @@
 //! `uniform_list`; its scroll handle is the one it tracks (`track_scroll`), and one of those calls must take the same
 //! handle in the same file. The Image editor's canvas has its own bars and wheel (`scroll_bars.rs`, zoom on Ctrl).
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use common::rust_files;
+use std::path::Path;
 
 /// The crates scanned, under `crates/`.
 const CRATES: &[&str] = &["sharex-ui", "sharex-app", "sharex-history-ui", "sharex-photo-editor-ui", "sharex-editor"];
@@ -19,17 +22,6 @@ const VIEWERS: &[&str] = &[".overflow_y_scroll()", ".overflow_x_scroll()", ".ove
 
 /// Calls that give a handle the wheel step: the bar, the step alone, or a bar that leaves the wheel to the viewer.
 const STEPS: &[&str] = &["scroll_bar::vertical(", "scroll_bar::both(", "scroll_bar::horizontal(", ".vertical_scroll_bar(", ".vertical_scroll_bar_inside_border(", ".wheel_step(", "ScrollBarExt::vertical_scroll_bar("];
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
 
 /// The last name in an argument: `&self.list_scroll` is `list_scroll`, `&keys.scroll` is `scroll`, and
 /// `self.rows.clone()` is `rows`.

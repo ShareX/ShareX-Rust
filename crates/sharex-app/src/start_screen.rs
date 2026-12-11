@@ -283,12 +283,8 @@ pub(crate) fn language_mark(language: SupportedLanguage, p: &Palette, window: &W
 /// An SVG drawn at `w` x `h` logical pixels at the window's scale, ready to paint.
 pub(crate) fn svg_image(svg: &[u8], w: f32, h: f32, scale: f32) -> Option<Arc<RenderImage>> {
     let bmp = sharex_icons::rasterize_svg(svg, (w * scale).round().max(1.0) as u32, (h * scale).round().max(1.0) as u32)?;
-    let mut data = bmp.rgba;
-    for p in data.chunks_exact_mut(4) {
-        p.swap(0, 2);
-    }
-    let buffer = image::RgbaImage::from_raw(bmp.width, bmp.height, data)?;
-    Some(Arc::new(RenderImage::new([image::Frame::new(buffer)])))
+    let data = bmp.rgba;
+    Some(sharex_ui::to_render_image(image::RgbaImage::from_raw(bmp.width, bmp.height, data)?))
 }
 
 // ---------------------------------------------------------------------------------------------------------------

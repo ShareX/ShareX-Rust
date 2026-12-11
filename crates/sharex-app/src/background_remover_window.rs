@@ -53,36 +53,15 @@ pub fn show(task: &TaskSettings, cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| BackgroundRemoverWindow::new(task, folder, window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Background remover failed: {e:#}");
-        }
-    });
-}
-
-/// The hotkey whose own tools settings `task` uses, if any (`ToolsSettingsReference`).
-fn own_tools_hotkey(task: &TaskSettings, state: &AppState) -> Option<usize> {
-    if task.is_using_default_settings() || task.use_default_tools_settings {
-        return None;
-    }
-    state.hotkeys.hotkeys.iter().position(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings)
+    sharex_ui::open_detached(opened, "Background remover", cx);
 }
 
 fn stored_options(task: &TaskSettings, cx: &App) -> BackgroundRemoverOptions {
-    let state = AppState::get(cx);
-    match own_tools_hotkey(task, state) {
-        Some(i) => state.hotkeys.hotkeys[i].task_settings.tools().background_remover_options,
-        None => state.config.default_task_settings.tools().background_remover_options,
-    }
+    AppState::get(cx).tools_owner(task).tools().background_remover_options
 }
 
 fn update_options(task: &TaskSettings, cx: &mut App, change: impl FnOnce(&mut BackgroundRemoverOptions)) {
-    let hotkey = own_tools_hotkey(task, AppState::get(cx));
-    let state = AppState::get_mut(cx);
-    let settings = match hotkey {
-        Some(i) => &mut state.hotkeys.hotkeys[i].task_settings,
-        None => &mut state.config.default_task_settings,
-    };
+    let settings = AppState::get_mut(cx).tools_owner_mut(task);
     change(&mut settings.tools_settings.get_or_insert_with(Default::default).background_remover_options);
 }
 
@@ -302,7 +281,7 @@ impl BackgroundRemoverWindow {
     }
 
     fn shown(image: &Arc<RgbaImage>) -> SliderImage {
-        (crate::main_window::thumbnails::to_render_image((**image).clone()), image.dimensions())
+        (sharex_ui::to_render_image((**image).clone()), image.dimensions())
     }
 
     /// `SetSourceImage`: the result goes.

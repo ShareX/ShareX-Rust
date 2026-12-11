@@ -22,8 +22,4 @@ pub fn floating_bar_kind(
     None
 }
 
-pub fn unsupported(_error: &anyhow::Error) -> bool {
-    false
-}
-
 pub fn set_input_region(_window: &gpui::Window, _rects: Option<&[gpui::Bounds<gpui::Pixels>]>) {}

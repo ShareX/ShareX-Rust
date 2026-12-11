@@ -47,11 +47,7 @@ pub fn show(cx: &mut App) {
         window.set_window_title(&title);
         cx.new(IconConverterWindow::new)
     });
-    sharex_ui::when_open(opened, cx, move |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Icon converter window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Icon converter window", cx);
 }
 
 /// `GetSelectedSizes`: the checked sizes of `SUPPORTED_SIZES`, in that (ascending) order. `checked` has one entry per
@@ -460,9 +456,6 @@ fn rounded_line(font_size: f32, theme: &Theme) -> gpui::Div {
     div().h(px((font_size * theme.line_height).ceil())).line_height(relative(theme.line_height))
 }
 
-/// `Border.converter-panel`: the panel background, a 1px border and radius 4.
-/// `TextBlock.section-heading`: 15px in the text color (its 8px bottom margin is set where it differs).
-/// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
 /// A Fluent `RadioButton` ([`sharex_ui::form::radio_button`]) with a `TextBlock FontWeight="Normal"` as its content.
 fn radio_button(
     id: impl Into<gpui::ElementId>,

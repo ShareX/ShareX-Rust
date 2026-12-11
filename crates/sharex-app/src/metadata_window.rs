@@ -42,11 +42,7 @@ pub fn show(file: Option<PathBuf>, cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| MetadataWindow::new(state, window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Metadata window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Metadata window", cx);
 }
 
 /// `MetadataEntry`: a value with the first `http://` or `https://` link in it, which the window shows as a link.
@@ -294,11 +290,6 @@ impl MetadataState {
             }
         }
     }
-}
-
-/// The first dropped path that is a file (`TryGetFiles()?.OfType<IStorageFile>().FirstOrDefault()`).
-pub fn dropped_file(paths: &[PathBuf]) -> Option<&Path> {
-    paths.iter().find(|p| p.is_file()).map(PathBuf::as_path)
 }
 
 pub struct MetadataWindow {
@@ -634,19 +625,9 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .flex()
         .items_center()
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
-        .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, enabled, p), text_block(label, cx)))
+        .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, enabled, p), sharex_ui::fields::button_text_block(label, cx)))
 }
 
-/// A `TextBlock` inside a button's `StackPanel`: the TextBlock font, not the Inter of a button's own text.
-fn text_block(text: &'static str, cx: &App) -> gpui::Div {
-    let theme = Theme::get(cx);
-    // The line is `icon_label`'s, as Avalonia rounds it.
-    div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(sharex_ui::rounded_text::rounded_text(text))
-}
-
-/// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
-/// `TextBlock.section-heading`: 15px in the text color.
-/// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
 impl Render for MetadataWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
@@ -672,7 +653,7 @@ impl Render for MetadataWindow {
             .bg(hsla(p.background_main))
             // `DragDrop.AllowDrop`: the first dropped file is opened, unless the window is busy.
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                if let Some(file) = dropped_file(paths.paths()) {
+                if let Some(file) = crate::drag_drop_upload::dropped_file(paths.paths()) {
                     let file = file.to_path_buf();
                     this.open_file(&file, window, cx);
                 }
@@ -828,17 +809,6 @@ mod tests {
 
         std::fs::remove_file(&file).unwrap();
         assert!(!state.can_strip(), "a file that is gone cannot be stripped");
-        std::fs::remove_dir_all(dir).unwrap();
-    }
-
-    #[test]
-    fn the_first_dropped_file_is_used() {
-        let dir = temp_dir("drop");
-        let file = dir.join("b.png");
-        std::fs::write(&file, b"x").unwrap();
-        let paths = vec![dir.clone(), dir.join("missing.png"), file.clone()];
-        assert_eq!(dropped_file(&paths), Some(file.as_path()));
-        assert_eq!(dropped_file(std::slice::from_ref(&dir)), None);
         std::fs::remove_dir_all(dir).unwrap();
     }
 }

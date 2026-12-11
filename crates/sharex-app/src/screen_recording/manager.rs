@@ -679,7 +679,8 @@ pub fn abort_recording(cx: &mut App) {
     }
 }
 
-fn virtual_screen_bounds() -> PixelRect {
+/// The bounding box of every monitor, in physical pixels (1920 x 1080 when none is found).
+pub(super) fn virtual_screen_bounds() -> PixelRect {
     let monitors = sharex_capture::monitors().unwrap_or_default();
     monitors
         .iter()

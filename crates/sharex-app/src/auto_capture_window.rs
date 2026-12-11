@@ -434,9 +434,7 @@ impl AutoCaptureWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = format_repeat(AppState::get(cx).config.auto_capture_repeat_time.clamp(MIN_REPEAT, MAX_REPEAT));
-                if state.read(cx).value() != value.as_str() {
-                    state.set_text(value, window, cx);
-                }
+                state.set_text_if_changed(value, window, cx);
             }
             _ => {}
         }

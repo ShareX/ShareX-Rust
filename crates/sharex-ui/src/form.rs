@@ -7,7 +7,7 @@ use crate::{accent_gradient, content_text, hsla, icon, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, BorderStyle, Bounds, Corners, DispatchPhase, Edges, Element, ElementId, FocusHandle,
     FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Style, Styled, Window,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_theme::{Palette, Rgba8};
 use std::cell::Cell;
@@ -672,7 +672,7 @@ impl Element for FocusedBorder {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let style = Style { position: gpui::Position::Absolute, inset: Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
+        let style = crate::element::cover_style();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -681,17 +681,10 @@ impl Element for FocusedBorder {
     fn paint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), _: &mut (), window: &mut Window, _: &mut App) {
         let Some(look) = self.look.filter(|_| self.focus.is_focused(window)) else { return };
         // An absolute child is laid out inside its parent's border: grow by the frame's border, as laid out, to cover it.
-        let edge = px(laid_out_border(TEXT_BOX_BORDER, window.scale_factor()));
-        let bounds = Bounds::new(bounds.origin - gpui::point(edge, edge), gpui::size(bounds.size.width + edge * 2.0, bounds.size.height + edge * 2.0));
+        let edge = px(crate::border::width_at(TEXT_BOX_BORDER, window.scale_factor()));
+        let bounds = bounds.dilate(edge);
         window.paint_quad(gpui::quad(bounds, Corners::all(px(TEXT_BOX_RADIUS)), hsla(look.background), Edges::all(px(crate::border::width_at(look.border_width, window.scale_factor()))), hsla(look.border), BorderStyle::Solid));
     }
-}
-
-/// The width, in logical pixels, GPUI lays out a frame's `scaled_border(logical)` at on a display with this `scale`
-/// factor: whole device pixels, rounded as Avalonia rounds a `BorderThickness` ([`crate::border::width_at`]). A 1px
-/// border is 2 device pixels at 150%.
-pub(crate) fn laid_out_border(logical: f32, scale: f32) -> f32 {
-    crate::border::width_at(logical, scale)
 }
 
 /// The border and corner radius of a [`text_box_frame`].
@@ -758,9 +751,7 @@ struct EditComboFrame {
 /// The combo's outer box and its text part's, for a frame whose inside (within its border) is `inner` and whose
 /// border is laid out at `border`: the text part is the outer box minus the drop-down column.
 fn edit_combo_bounds(inner: Bounds<Pixels>, border: Pixels) -> (Bounds<Pixels>, Bounds<Pixels>) {
-    let outer = Bounds::new(inner.origin - gpui::point(border, border), gpui::size(inner.size.width + border * 2.0, inner.size.height + border * 2.0));
-    let part = Bounds::new(outer.origin, gpui::size((outer.size.width - px(EDIT_COMBO_DROP_WIDTH)).max(px(0.0)), outer.size.height));
-    (outer, part)
+    (inner.dilate(border), crate::text_menu::frame_region(inner, border, px(EDIT_COMBO_DROP_WIDTH)))
 }
 
 impl Element for EditComboFrame {
@@ -777,13 +768,13 @@ impl Element for EditComboFrame {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let style = Style { position: gpui::Position::Absolute, inset: Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
+        let style = crate::element::cover_style();
         (window.request_layout(style, [], cx), ())
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) -> (Hitbox, Hitbox) {
         // An absolute child is laid out inside its parent's border: grow by the frame's border, as laid out.
-        let edge = px(laid_out_border(TEXT_BOX_BORDER, window.scale_factor()));
+        let edge = px(crate::border::width_at(TEXT_BOX_BORDER, window.scale_factor()));
         let (outer, part) = edit_combo_bounds(bounds, edge);
         // Plain hitboxes: the input and the drop-down column drawn over them don't hide them, as they are inside the
         // combo (and the input inside the text box) in Avalonia.
@@ -808,7 +799,7 @@ impl Element for EditComboFrame {
         let p = &self.palette;
         let look = edit_combo_look(self.focus.is_focused(window), hovered.1, hovered.0, p);
         let radius = Corners::all(px(TEXT_BOX_RADIUS));
-        window.paint_quad(gpui::quad(combo.bounds, radius, hsla(look.background), Edges::all(px(laid_out_border(TEXT_BOX_BORDER, window.scale_factor()))), hsla(p.border), BorderStyle::Solid));
+        window.paint_quad(gpui::quad(combo.bounds, radius, hsla(look.background), Edges::all(px(crate::border::width_at(TEXT_BOX_BORDER, window.scale_factor()))), hsla(p.border), BorderStyle::Solid));
         if let Some(fill) = look.text_part {
             window.paint_quad(gpui::quad(part.bounds, radius, hsla(fill), Edges::default(), gpui::transparent_black(), BorderStyle::Solid));
         }
@@ -1168,7 +1159,7 @@ impl Element for SwitchDeadZones {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let style = Style { position: gpui::Position::Absolute, inset: Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
+        let style = crate::element::cover_style();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -1557,7 +1548,7 @@ impl Element for SwitchKnob {
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
         // Over the track, whose parent has no border.
-        let mut style = Style { position: gpui::Position::Absolute, ..Style::default() };
+        let mut style = crate::element::absolute_style();
         style.inset.top = px(0.0).into();
         style.inset.left = px(0.0).into();
         style.size.width = px(SWITCH_PILL.0).into();
@@ -1867,7 +1858,7 @@ mod tests {
         // 125%, 2 at 150%, 175%, 200% and 250%. The focused border grows by that much, so it covers the frame's edge
         // and no more.
         for (scale, device) in [(1.0, 1.0), (1.25, 1.0), (1.5, 2.0), (1.75, 2.0), (2.0, 2.0), (2.5, 2.0), (3.0, 3.0)] {
-            assert!((laid_out_border(1.0, scale) * scale - device).abs() < 1e-5, "{scale}");
+            assert!((crate::border::width_at(1.0, scale) * scale - device).abs() < 1e-5, "{scale}");
         }
     }
 

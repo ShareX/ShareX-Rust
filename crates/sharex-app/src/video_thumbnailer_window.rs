@@ -49,29 +49,12 @@ pub(crate) fn check_ffmpeg(task: &TaskSettings, cx: &mut App) -> Option<PathBuf>
     None
 }
 
-/// The hotkey whose own tools settings `task` uses, if any (`ToolsSettingsReference`).
-fn own_tools_hotkey(task: &TaskSettings, state: &AppState) -> Option<usize> {
-    if task.is_using_default_settings() || task.use_default_tools_settings {
-        return None;
-    }
-    state.hotkeys.hotkeys.iter().position(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings)
-}
-
 fn stored_options(task: &TaskSettings, cx: &App) -> VideoThumbnailOptions {
-    let state = AppState::get(cx);
-    match own_tools_hotkey(task, state) {
-        Some(i) => state.hotkeys.hotkeys[i].task_settings.tools().video_thumbnail_options,
-        None => state.config.default_task_settings.tools().video_thumbnail_options,
-    }
+    AppState::get(cx).tools_owner(task).tools().video_thumbnail_options
 }
 
 fn save_options(task: &TaskSettings, options: &VideoThumbnailOptions, cx: &mut App) {
-    let hotkey = own_tools_hotkey(task, AppState::get(cx));
-    let state = AppState::get_mut(cx);
-    let settings = match hotkey {
-        Some(i) => &mut state.hotkeys.hotkeys[i].task_settings,
-        None => &mut state.config.default_task_settings,
-    };
+    let settings = AppState::get_mut(cx).tools_owner_mut(task);
     settings.tools_settings.get_or_insert_with(Default::default).video_thumbnail_options = options.clone();
 }
 
@@ -498,9 +481,7 @@ impl VideoThumbnailerWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = number.clamp(number.get(&self.options)).to_string();
-                if state.read(cx).value() != value.as_str() {
-                    state.set_text(value, window, cx);
-                }
+                state.set_text_if_changed(value, window, cx);
             }
             _ => {}
         }

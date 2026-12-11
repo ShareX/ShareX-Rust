@@ -1501,26 +1501,7 @@ mod tests {
 
     /// A task with a file, like one that saved a screenshot.
     fn task_item(file_path: Option<PathBuf>) -> TaskItem {
-        TaskItem {
-            id: 1,
-            file_name: file_path.as_ref().and_then(|p| p.file_name()).map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
-            file_path,
-            url: None,
-            status: TaskStatus::Completed,
-            error: None,
-            image: None,
-            thumbnail_file: None,
-            started: chrono::Local::now(),
-            data_kind: DataKind::Image,
-            host: String::new(),
-            thumbnail_url: None,
-            deletion_url: None,
-            shortened_url: None,
-            progress: None,
-            upload_cancel: None,
-            downloading: false,
-            upload_result: None,
-        }
+        TaskItem::new(1, file_path.as_ref().map(sharex_core::files::file_name).unwrap_or_default(), file_path, DataKind::Image, TaskStatus::Completed, None)
     }
 
     #[test]

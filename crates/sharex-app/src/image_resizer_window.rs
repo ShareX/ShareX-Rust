@@ -24,7 +24,7 @@ use sharex_ui::text_undo::SetText as _;
 
 /// The background color's picker: Avalonia's `ColorPicker` with `IsAlphaEnabled="False" IsAlphaVisible="False"`
 /// (`ImageResizerWindow.axaml:152`).
-const BACKGROUND_PICKER: ColorPickerKind = ColorPickerKind::ColorPickerOpaque;
+pub(crate) const BACKGROUND_PICKER: ColorPickerKind = ColorPickerKind::ColorPickerOpaque;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form::combo_list, hsla, icon, slider::Slider, Theme};
@@ -54,11 +54,7 @@ pub fn show(files: Vec<PathBuf>, cx: &mut App) {
             view
         })
     });
-    sharex_ui::when_open(opened, cx, move |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Image resizer window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Image resizer window", cx);
 }
 
 /// The image list and its selection (`Images`, `SelectedImage` and the ListBox's multiple selection).
@@ -384,9 +380,7 @@ impl ImageResizerWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = (if is_width { self.width } else { self.height }).to_string();
-                if state.read(cx).value() != value.as_str() {
-                    state.set_text(value, window, cx);
-                }
+                state.set_text_if_changed(value, window, cx);
             }
             _ => {}
         }
@@ -985,8 +979,6 @@ pub(crate) fn is_nav_modifiers(modifiers: Modifiers) -> bool {
 }
 
 
-/// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
-/// `TextBlock.section-heading`: 15px in the text color.
 /// `TextBlock.row-label`: normal weight in the secondary text color.
 pub(crate) fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(text))
@@ -1006,7 +998,6 @@ pub(crate) fn cut_label(text: &'static str, width: f32, p: &Palette) -> gpui::Di
     div().w(px(width)).flex_none().overflow_hidden().whitespace_nowrap().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 
-/// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
 /// `ImageComparisonSlider.CreateCheckerBrush`: 12px cells of #EBEBEB and #CDCDCD behind the preview, tiled from the
 /// control's top-left corner (`origin`), not the image's.
 pub(crate) fn paint_checkerboard(bounds: Bounds<Pixels>, origin: gpui::Point<Pixels>, window: &mut Window) {
@@ -1110,19 +1101,7 @@ mod tests {
         assert!(!BACKGROUND_PICKER.has_alpha() && !BACKGROUND_PICKER.has_eyedropper());
     }
 
-    fn temp_files(names: &[&str]) -> (PathBuf, Vec<PathBuf>) {
-        let dir = std::env::temp_dir().join(format!("sharex-image-resizer-{}-{}", std::process::id(), names.join("-")));
-        std::fs::create_dir_all(&dir).unwrap();
-        let files = names
-            .iter()
-            .map(|n| {
-                let f = dir.join(n);
-                std::fs::write(&f, b"x").unwrap();
-                f
-            })
-            .collect();
-        (dir, files)
-    }
+    use crate::test_support::temp_files;
 
     #[test]
     fn adding_keeps_existing_files_and_selects_the_first() {

@@ -2,8 +2,8 @@
 //! check dialogs use too: the header line height, the card, the compact button and closing. The report window itself
 //! opens only from the routes window, so it is built with the `routes-ui` feature.
 //!
-//! The header, card, button and close helpers mirror the private ones in `upload_dialogs.rs` so these windows match the
-//! other dialogs' layout.
+//! The card and close helpers are the upload dialogs' own; the header and button helpers mirror the private ones in
+//! `upload_dialogs.rs` so these windows match the other dialogs' layout.
 
 #[cfg(feature = "routes-ui")]
 mod report;
@@ -31,7 +31,6 @@ pub(crate) fn close(window: &mut Window, cx: &mut App) {
 
 /// The card around the dialog content (`Border.input-card` and its siblings): margin 18,14, `Background.Panel`,
 /// 1px border, radius 6.
-#[cfg_attr(not(feature = "routes-ui"), allow(dead_code))]
 pub(crate) fn card(p: &Palette) -> gpui::Div {
     div().relative().mx(px(18.0)).my(px(14.0)).bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }

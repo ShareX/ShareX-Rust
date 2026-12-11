@@ -13,3 +13,17 @@ pub(crate) fn temp_dir(label: &str) -> PathBuf {
     std::fs::create_dir_all(&dir).unwrap();
     dir
 }
+
+/// A new [`temp_dir`] holding a small file for each of `names`, and the files' paths in that order.
+pub(crate) fn temp_files(names: &[&str]) -> (PathBuf, Vec<PathBuf>) {
+    let dir = temp_dir("files");
+    let files = names
+        .iter()
+        .map(|n| {
+            let f = dir.join(n);
+            std::fs::write(&f, b"x").unwrap();
+            f
+        })
+        .collect();
+    (dir, files)
+}

@@ -14,7 +14,8 @@ pub use model::{status_text, Playlist, Zoom};
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
-use crate::main_window::thumbnails::{can_be_animated, play_animation, to_render_image};
+use crate::main_window::thumbnails::{can_be_animated, play_animation};
+use sharex_ui::to_render_image;
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, size, AnyWindowHandle, App, AppContext, Bounds, Context, Corners,
     FocusHandle, InteractiveElement, IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, MouseUpEvent, ParentElement,
@@ -188,11 +189,7 @@ fn open_window(opening: Opening, screen: Screen, owner: Option<AnyWindowHandle>,
         crate::platform::set_topmost(window, true);
         cx.new(|cx| ImageViewer::new(opening, owner, window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the image viewer failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "image viewer", cx);
 }
 
 pub struct ImageViewer {

@@ -5,11 +5,8 @@
 //!
 //! Compiled for macOS but not yet run on a Mac (#301, #1178). The pure conversion below is tested on every system.
 
+use super::reported_accent;
 use sharex_theme::Rgba8;
-
-/// `PlatformColorValues.DefaultAccent`: what Avalonia reports when the native accent reads as 0, so the C# app follows
-/// this color then.
-const AVALONIA_DEFAULT_ACCENT: Rgba8 = Rgba8 { r: 0, g: 120, b: 215, a: 255 };
 
 /// `PlatformSettings::to_argb`: each sRGB component, 0 to 1, scaled to 255 and truncated, alpha included. `None` when
 /// the packed color is 0, which `NativePlatformSettings` (`color > 0`) treats as no accent.
@@ -21,11 +18,6 @@ fn accent_from_components(r: f64, g: f64, b: f64, a: f64) -> Option<Rgba8> {
     let byte = |v: f64| (v * 255.0) as u8;
     let c = Rgba8 { r: byte(r), g: byte(g), b: byte(b), a: byte(a) };
     (c != Rgba8 { r: 0, g: 0, b: 0, a: 0 }).then_some(c)
-}
-
-/// What the system reports as its accent (`PlatformColorValues.AccentColor1`): the native one, or Avalonia's default.
-fn reported_accent(native: Option<Rgba8>) -> Rgba8 {
-    native.unwrap_or(AVALONIA_DEFAULT_ACCENT)
 }
 
 #[cfg(target_os = "macos")]

@@ -30,11 +30,6 @@ pub fn window_kind(spec: &LayerToast) -> Option<WindowKind> {
     }))
 }
 
-/// Whether `error` (from opening a window) means the compositor has no layer-shell.
-pub fn unsupported(error: &anyhow::Error) -> bool {
-    error.is::<gpui::layer_shell::LayerShellNotSupportedError>()
-}
-
 /// Restricts pointer and touch input on the layer surface to `card` (window-local logical pixels), so clicks in the
 /// transparent shadow margin pass through to whatever sits underneath.
 pub fn restrict_input(window: &gpui::Window, card: gpui::Bounds<gpui::Pixels>) {

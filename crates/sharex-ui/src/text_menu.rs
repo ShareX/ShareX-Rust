@@ -64,7 +64,7 @@ use gpui::{
     point, px, size, AnyElement, App, AppContext as _, AvailableSpace, Bounds, DispatchPhase, Element, ElementId, Entity,
     FocusHandle, Focusable as _, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement,
     IntoElement, KeyUpEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, PlatformInput, Point, RenderOnce, SharedString, Size, Style, Styled, Window,
+    Pixels, PlatformInput, Point, RenderOnce, SharedString, Size, Styled, Window,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -544,13 +544,13 @@ impl Element for FrameTarget {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let style = Style { position: gpui::Position::Absolute, inset: gpui::Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
+        let style = crate::element::cover_style();
         (window.request_layout(style, [], cx), ())
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) -> Self::PrepaintState {
         // An absolute child is laid out inside its parent's border: the border is the text box's too.
-        let border = px(crate::form::laid_out_border(crate::form::TEXT_BOX_BORDER, window.scale_factor()));
+        let border = px(crate::border::width_at(crate::form::TEXT_BOX_BORDER, window.scale_factor()));
         let region = frame_region(bounds, border, px(self.drop_down));
         let hitbox = window.insert_hitbox(region, HitboxBehavior::Normal);
         let link = Rc::new(RefCell::new(None));
@@ -1078,7 +1078,7 @@ impl Element for PlacedMenu {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
-        (window.request_layout(gpui::Style { position: gpui::Position::Absolute, ..gpui::Style::default() }, [], cx), ())
+        (window.request_layout(crate::element::absolute_style(), [], cx), ())
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {

@@ -45,11 +45,7 @@ pub fn show(cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| ImageThumbnailerWindow::new(window, cx))
     });
-    sharex_ui::when_open(opened, cx, move |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Image thumbnailer window failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "Image thumbnailer window", cx);
 }
 
 /// The image list and its selection (`Images` and the ListBox's multiple selection, `SetSelectedImages`).
@@ -282,9 +278,7 @@ impl ImageThumbnailerWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = (if is_width { self.width } else { self.height }).to_string();
-                if state.read(cx).value() != value.as_str() {
-                    state.set_text(value, window, cx);
-                }
+                state.set_text_if_changed(value, window, cx);
             }
             _ => {}
         }
@@ -691,19 +685,7 @@ impl Render for ImageThumbnailerWindow {
 mod tests {
     use super::*;
 
-    fn temp_files(names: &[&str]) -> (PathBuf, Vec<PathBuf>) {
-        let dir = std::env::temp_dir().join(format!("sharex-image-thumbnailer-{}-{}", std::process::id(), names.join("-")));
-        std::fs::create_dir_all(&dir).unwrap();
-        let files = names
-            .iter()
-            .map(|n| {
-                let f = dir.join(n);
-                std::fs::write(&f, b"x").unwrap();
-                f
-            })
-            .collect();
-        (dir, files)
-    }
+    use crate::test_support::temp_files;
 
     #[test]
     fn adding_keeps_existing_files_and_leaves_the_selection() {

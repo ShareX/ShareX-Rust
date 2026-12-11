@@ -32,11 +32,14 @@ pub struct PreviewImage {
 
 impl PreviewImage {
     pub fn new(source: Arc<image::RgbaImage>) -> Self {
-        let mut bgra = (*source).clone();
-        for px in bgra.pixels_mut() {
-            px.0.swap(0, 2);
+        Self { render: sharex_ui::to_render_image((*source).clone()), source }
+    }
+
+    /// Copies the image to the clipboard, logging a failure.
+    pub fn copy_to_clipboard(&self) {
+        if let Err(e) = sharex_core::clipboard::copy_image(&self.source) {
+            log::error!("{e:#}");
         }
-        Self { render: Arc::new(RenderImage::new([image::Frame::new(bgra)])), source }
     }
 
     pub fn source(&self) -> &Arc<image::RgbaImage> {
@@ -49,6 +52,40 @@ impl PreviewImage {
 }
 
 type MenuHandler = Rc<dyn Fn(Point<Pixels>, &mut Window, &mut App)>;
+
+/// A preview's `Image.ContextMenu`: one item, `label` (Copy preview image), copying `preview` of `view`; `closed`
+/// runs when the menu goes.
+pub fn preview_menu<V: 'static>(
+    id: &'static str,
+    label: &'static str,
+    view: gpui::WeakEntity<V>,
+    preview: fn(&V) -> Option<&PreviewImage>,
+    closed: fn(&mut V),
+    cx: &mut gpui::App,
+) -> gpui::Entity<sharex_ui::flyout::FlyoutMenu> {
+    let copy = view.clone();
+    gpui::AppContext::new(cx, |_| {
+        sharex_ui::flyout::FlyoutMenu::context(
+            id,
+            move |_| {
+                let copy = copy.clone();
+                vec![sharex_ui::flyout::FlyoutEntry::item(label, "", move |cx| {
+                    let _ = copy.update(cx, |v, _| {
+                        if let Some(p) = preview(v) {
+                            p.copy_to_clipboard();
+                        }
+                    });
+                })]
+            },
+            move |_, cx| {
+                let _ = view.update(cx, |v, cx| {
+                    closed(v);
+                    cx.notify();
+                });
+            },
+        )
+    })
+}
 
 /// The preview layer; see the module documentation.
 #[derive(IntoElement)]

@@ -74,40 +74,19 @@ fn open_with(initial: InitialInput, task: &TaskSettings, cx: &mut App) {
         window.set_window_title(&title);
         cx.new(|cx| AnalyzeImageWindow::new(initial, task, window, cx))
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the Analyze image window failed: {e:#}");
-        }
-    });
-}
-
-/// The hotkey whose own tools settings `task` uses, if any (`ToolsSettingsReference`).
-fn own_tools_hotkey(task: &TaskSettings, state: &AppState) -> Option<usize> {
-    if task.is_using_default_settings() || task.use_default_tools_settings {
-        return None;
-    }
-    state.hotkeys.hotkeys.iter().position(|h| h.task_settings.job == task.job && h.task_settings.description == task.description && !h.task_settings.use_default_tools_settings)
+    sharex_ui::open_detached(opened, "Analyze image window", cx);
 }
 
 /// `ToolsSettingsReference.AIOptions`: the options as they are now where the task keeps them, the hotkey's own tools
 /// settings or the default task settings. C# shares one object between every window that uses them, so each reads
 /// them here instead of keeping a copy.
 pub(crate) fn stored_options(task: &TaskSettings, cx: &App) -> AIOptions {
-    let state = AppState::get(cx);
-    match own_tools_hotkey(task, state) {
-        Some(i) => state.hotkeys.hotkeys[i].task_settings.tools().ai_options,
-        None => state.config.default_task_settings.tools().ai_options,
-    }
+    AppState::get(cx).tools_owner(task).tools().ai_options
 }
 
 /// Changes the options where the task keeps them (see [`stored_options`]), only what `change` touches.
 pub(crate) fn update_options(task: &TaskSettings, cx: &mut App, change: impl FnOnce(&mut AIOptions)) {
-    let hotkey = own_tools_hotkey(task, AppState::get(cx));
-    let state = AppState::get_mut(cx);
-    let settings = match hotkey {
-        Some(i) => &mut state.hotkeys.hotkeys[i].task_settings,
-        None => &mut state.config.default_task_settings,
-    };
+    let settings = AppState::get_mut(cx).tools_owner_mut(task);
     change(&mut settings.tools_settings.get_or_insert_with(Default::default).ai_options);
 }
 
@@ -273,7 +252,7 @@ impl AnalyzeImageWindow {
 
     fn set_image(&mut self, path: Option<PathBuf>, image: RgbaImage, cx: &mut Context<Self>) {
         let image = Arc::new(image);
-        let render = crate::main_window::thumbnails::to_render_image((*image).clone());
+        let render = sharex_ui::to_render_image((*image).clone());
         self.image = Some(Loaded { path, image, render });
         self.error.clear();
         cx.notify();
@@ -611,16 +590,9 @@ pub(crate) fn auto_combo(id: &'static str, text: Option<SharedString>, placehold
 
 /// How wide `text` is in the theme's 13px font, rounded up.
 fn text_width(text: &str, weight: FontWeight, window: &Window, cx: &App) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    let font = gpui::Font { weight, ..sharex_ui::fonts::font(Theme::get(cx).font_family) };
-    let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-    f32::from(window.text_system().layout_line(text, px(13.0), &[run], None).width).ceil()
+    sharex_ui::fields::text_width(text, Theme::get(cx).font_family, weight, 13.0, window)
 }
 
-/// `Border.tool-panel`.
-/// `TextBlock.section-heading`.
 /// `ProgressBar Height="4" IsIndeterminate="True"`.
 fn busy_bar(p: &Palette) -> impl IntoElement {
     div().h(px(4.0)).flex_none().relative().overflow_hidden().child(

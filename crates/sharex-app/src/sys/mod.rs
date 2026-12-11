@@ -9,6 +9,17 @@
 #[cfg(test)]
 pub(crate) mod test_platform;
 
+/// `PlatformColorValues.DefaultAccent`: the accent Avalonia reports when the system reports none, so the C# app
+/// follows this color then (#398).
+#[cfg(any(unix, test))]
+const AVALONIA_DEFAULT_ACCENT: sharex_theme::Rgba8 = sharex_theme::Rgba8 { r: 0, g: 120, b: 215, a: 255 };
+
+/// What the system reports as its accent (`PlatformColorValues.AccentColor1`): the system's own, or Avalonia's default.
+#[cfg(any(unix, test))]
+fn reported_accent(native: Option<sharex_theme::Rgba8>) -> sharex_theme::Rgba8 {
+    native.unwrap_or(AVALONIA_DEFAULT_ACCENT)
+}
+
 #[cfg(windows)]
 mod windows;
 #[cfg(windows)]

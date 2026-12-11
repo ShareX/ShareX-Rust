@@ -257,9 +257,7 @@ impl PrintWindow {
             }
             InputEvent::PressEnter { .. } | InputEvent::Blur => {
                 let value = this.settings.margin.to_string();
-                if input.read(cx).value() != value.as_str() {
-                    input.set_text(value, window, cx);
-                }
+                input.set_text_if_changed(value, window, cx);
             }
             _ => {}
         });
@@ -565,11 +563,7 @@ pub fn show_preview(image: Arc<RgbaImage>, settings: PrintSettings, owner: share
     let page = crate::sys::print::default_page_size().unwrap_or((850, 1100));
     let rendered = render_image_page(&image, page, &settings);
     let (pw, ph) = (rendered.width(), rendered.height());
-    let mut bgra = rendered;
-    for px in bgra.pixels_mut() {
-        px.0.swap(0, 2);
-    }
-    let render = Arc::new(RenderImage::new([image::Frame::new(bgra)]));
+    let render = sharex_ui::to_render_image(rendered);
     // `CenterOwner` over the Print window, the active window when Preview is clicked (`DesktopServices.GetWindow`).
     let bounds = sharex_ui::window_place::centered_on_owner(owner.0, owner.1, size(px(850.0), px(900.0)), cx);
     let title = SharedString::from(tr(h::PrintWindow_Preview).trim_end_matches('.').to_string());
@@ -585,11 +579,7 @@ pub fn show_preview(image: Arc<RgbaImage>, settings: PrintSettings, owner: share
         window.set_window_title(&title);
         cx.new(|_| PrintPreview { image, settings, page: render, size: (pw, ph) })
     });
-    sharex_ui::when_open(opened, cx, |opened, _| {
-        if let Err(e) = opened {
-            log::error!("opening the print preview failed: {e:#}");
-        }
-    });
+    sharex_ui::open_detached(opened, "print preview", cx);
 }
 
 pub struct PrintPreview {

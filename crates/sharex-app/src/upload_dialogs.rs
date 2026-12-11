@@ -2,6 +2,7 @@
 //! (`TextUploadWindow`) and the clipboard content viewer (`ClipboardUploadWindow`). They share one layout: a
 //! toolbar-colored header with an icon tile, a card holding the input or preview, and Cancel and the action button.
 
+use crate::migration_report::{card, close};
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use crate::image_preview::{image_preview, PreviewImage};
@@ -633,14 +634,6 @@ fn card_margins(header: f32, scale: f32) -> (f32, f32) {
     (top, 2.0 * sharex_ui::layout_round::round(14.0, scale) - top)
 }
 
-/// Closes a dialog window after the current event.
-fn close(window: &mut Window, cx: &mut App) {
-    let handle = window.window_handle();
-    cx.defer(move |cx| {
-        let _ = handle.update(cx, |_, window, _| window.remove_window());
-    });
-}
-
 /// `SystemControlErrorTextForegroundBrush` of the Fluent theme.
 fn error_text(p: &Palette) -> Rgba8 {
     if p.is_dark() { Rgba8::rgb(0xFF99A4) } else { Rgba8::rgb(0xC50500) }
@@ -705,12 +698,6 @@ fn multi_line_height() -> f32 {
 /// Avalonia rounds a `TextBlock` (18 at 100%).
 fn field_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().flex_none().h(px(sharex_ui::form::text_block_line_scaled(13.0))).text_color(hsla(p.text_secondary)).child(text)
-}
-
-/// The card around the dialog content (`Border.input-card` and its siblings): margin 18,14, `Background.Panel`,
-/// 1px border, radius 6.
-fn card(p: &Palette) -> gpui::Div {
-    div().relative().mx(px(18.0)).my(px(14.0)).bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(6.0))
 }
 
 /// `Button.compact`: at least `min_width` wide, padding 14,5, 40px tall like ShareX's buttons; the primary one is
