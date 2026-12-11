@@ -1376,7 +1376,7 @@ mod tests {
         config.ftp_account_list[0].password = Some("changed".into());
         config.legacy_secrets.forget_pointer("/FTPAccountList/0/Password");
         let debug = format!("{:?}", config.legacy_secrets);
-        assert!(!debug.contains(&id_of(&saved, 0)) && !debug.contains("first") && !debug.contains("changed"), "{debug}");
+        assert!(!debug.contains(&id_of(&saved, 0)) && !debug.contains("first") && !debug.contains("changed"), "Debug output leaks a stored value or id");
         assert_eq!(removed_by_saving(&config), vec![id_of(&saved, 0)]);
     }
 
