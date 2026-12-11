@@ -145,19 +145,30 @@ pub fn blend(from: Px, to: Px, amount: f32) -> Px {
     std::array::from_fn(|i| to_byte(lerp(from[i] as f32, to[i] as f32, t)))
 }
 
-/// The largest image an effect makes: 1 GiB of pixels (16384 x 16384), as in `sharex-image-effects`. Checked before
-/// allocating, since a failed allocation aborts the process where a failed check is a panic
+/// The largest image an effect makes: 1 GiB of pixels (16384 x 16384), here and in `sharex-image-effects`. Checked
+/// before allocating, since a failed allocation aborts the process where a failed check is a panic
 /// [`EffectDefinition::apply`](super::EffectDefinition::apply) turns into the unchanged image.
 const MAX_IMAGE_BYTES: i64 = 1 << 30;
+
+/// Whether a `w` x `h` RGBA image is within [`MAX_IMAGE_BYTES`].
+pub fn fits(w: i64, h: i64) -> bool {
+    w >= 0 && h >= 0 && w.saturating_mul(h).saturating_mul(4) <= MAX_IMAGE_BYTES
+}
 
 /// Fails the effect (a panic, caught by [`EffectDefinition::apply`](super::EffectDefinition::apply)) when a `w` x `h`
 /// image would be negative or too large.
 pub fn check_size(w: i64, h: i64) {
-    assert!(w >= 0 && h >= 0 && w.saturating_mul(h).saturating_mul(4) <= MAX_IMAGE_BYTES, "an image of {w} x {h} is too large");
+    assert!(fits(w, h), "an image of {w} x {h} is too large");
 }
 
 /// Builds the output image row by row, rows split over the CPU cores (`Parallel.For` over rows).
 pub fn par_rows(w: usize, h: usize, f: impl Fn(usize, &mut [Px]) + Sync) -> RgbaImage {
+    from_pixels(w as u32, h as u32, par_rows_px(w, h, f))
+}
+
+/// Builds `w` x `h` pixels row by row, rows split over the CPU cores (`Parallel.For` over rows). The worker threads
+/// take the calling thread's [`straight_store`].
+pub fn par_rows_px(w: usize, h: usize, f: impl Fn(usize, &mut [Px]) + Sync) -> Vec<Px> {
     check_size(w as i64, h as i64);
     let mut out = vec![TRANSPARENT; w * h];
     let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(h.max(1));
@@ -182,7 +193,7 @@ pub fn par_rows(w: usize, h: usize, f: impl Fn(usize, &mut [Px]) + Sync) -> Rgba
             }
         });
     }
-    from_pixels(w as u32, h as u32, out)
+    out
 }
 
 pub fn from_pixels(w: u32, h: u32, px: Vec<Px>) -> RgbaImage {

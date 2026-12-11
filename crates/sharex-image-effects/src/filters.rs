@@ -8,7 +8,7 @@
 use crate::{Px, color, next_inclusive, stop_px, Applied};
 use image::RgbaImage;
 use sharex_core::image_effects::{Gradient, GradientMode, PresetEffect};
-use sharex_imaging::effects::skia::{self, from_pixmap, to_pixmap, DotNetRandom};
+use sharex_imaging::effects::skia::{self, from_pixmap, par_rows_px as par_rows, to_pixmap, DotNetRandom};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 const TRANSPARENT: Px = [0, 0, 0, 0];
@@ -97,31 +97,6 @@ pub(crate) fn unlock(w: u32, h: u32, px: Vec<Px>) -> RgbaImage {
 fn canvas(w: i32, h: i32) -> Pixmap {
     crate::check_size(w as i64, h as i64);
     Pixmap::new(w.max(1) as u32, h.max(1) as u32).expect("non-empty size")
-}
-
-/// Builds `w` x `h` pixels row by row, rows split over the CPU cores (`Parallel.For` over rows).
-fn par_rows(w: usize, h: usize, f: impl Fn(usize, &mut [Px]) + Sync) -> Vec<Px> {
-    crate::check_size(w as i64, h as i64);
-    let mut out = vec![TRANSPARENT; w * h];
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(h.max(1));
-    if threads <= 1 || w * h < 65_536 {
-        for (y, row) in out.chunks_mut(w.max(1)).enumerate() {
-            f(y, row);
-        }
-    } else {
-        let rows_per = h.div_ceil(threads);
-        std::thread::scope(|s| {
-            for (chunk_index, chunk) in out.chunks_mut(rows_per * w).enumerate() {
-                let f = &f;
-                s.spawn(move || {
-                    for (i, row) in chunk.chunks_mut(w).enumerate() {
-                        f(chunk_index * rows_per + i, row);
-                    }
-                });
-            }
-        });
-    }
-    out
 }
 
 /// `ImageColorMatrix.Apply` of a GDI+ style matrix given by its Skia 4 x 5 form (`CreateFilter`'s transpose).
