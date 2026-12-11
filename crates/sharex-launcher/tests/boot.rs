@@ -226,6 +226,7 @@ fn a_program_that_was_changed_is_not_run() {
 }
 
 #[test]
+#[cfg(target_os = "linux")]
 fn an_install_under_the_local_folder_keeps_the_slots_in_the_data_folder() {
     let home = PathBuf::from(std::env::var_os("HOME").expect("the home folder of the user"));
     let launcher = home.join(".local/lib/sharex/launcher/sharex");
@@ -235,6 +236,16 @@ fn an_install_under_the_local_folder_keeps_the_slots_in_the_data_folder() {
         _ => home.join(".local/share"),
     };
     assert_eq!(root, data.join("sharex").join("updater"));
+}
+
+#[test]
+#[cfg(not(target_os = "linux"))]
+fn the_slots_are_not_in_the_data_folder_on_this_system() {
+    // Only Linux keeps the slots in the data folder of the user: the other systems keep them next to the
+    // launcher, so that an install under the local folder has no say in it.
+    let home = PathBuf::from(std::env::var_os("HOME").expect("the home folder of the user"));
+    let launcher = home.join(".local/lib/sharex/launcher/sharex");
+    assert!(default_slot_root(&launcher).is_none());
 }
 
 #[test]

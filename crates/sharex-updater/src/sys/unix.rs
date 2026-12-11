@@ -185,10 +185,13 @@ pub fn rename_swap(a: &Path, b: &Path) -> Result<()> {
 }
 
 /// Whether the bundle verifies with the codesign of macOS.
+///
+/// The tool is called by its own path and not by its name, so that the PATH of the user cannot put another
+/// program in its place.
 pub fn macos_verify_signature(app: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let output = std::process::Command::new("codesign")
+        let output = std::process::Command::new("/usr/bin/codesign")
             .args(["--verify", "--strict", "--deep", "--verbose=2"])
             .arg(app)
             .output()
@@ -212,11 +215,12 @@ pub fn macos_verify_signature(app: &Path) -> Result<()> {
 /// The Apple team the bundle is signed with.
 ///
 /// The information is on the error stream of `codesign -dv`, and only the team id counts: the name of the
-/// certificate and its common name can be anything.
+/// certificate and its common name can be anything. A bundle that is signed ad hoc has no team, and
+/// `codesign` says so with "not set".
 pub fn macos_team_id_of(app: &Path) -> Result<Option<String>> {
     #[cfg(target_os = "macos")]
     {
-        let output = std::process::Command::new("codesign")
+        let output = std::process::Command::new("/usr/bin/codesign")
             .args(["-dv", "--verbose=4"])
             .arg(app)
             .output()
@@ -225,7 +229,8 @@ pub fn macos_team_id_of(app: &Path) -> Result<Option<String>> {
         for line in text.lines() {
             if let Some(team) = line.strip_prefix("TeamIdentifier=") {
                 let team = team.trim();
-                if !team.is_empty() {
+                // An ad hoc bundle has no team: `codesign` writes "not set" for it.
+                if !team.is_empty() && team != "not set" {
                     return Ok(Some(team.to_string()));
                 }
             }
@@ -244,7 +249,7 @@ pub fn macos_team_id_of(app: &Path) -> Result<Option<String>> {
 pub fn macos_verify_notarization(app: &Path) -> Result<()> {
     #[cfg(target_os = "macos")]
     {
-        let output = std::process::Command::new("xcrun")
+        let output = std::process::Command::new("/usr/bin/xcrun")
             .args(["stapler", "validate"])
             .arg(app)
             .output()

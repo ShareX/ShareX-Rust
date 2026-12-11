@@ -403,11 +403,21 @@ pub mod file_manager {
     }
 
     fn current_exe() -> Result<std::path::PathBuf, String> {
+        let (appimage, appdir) = crate::sys::startup::appimage_variables();
+        // An AppImage is the program itself: the file it was started from is the path that does not change. The
+        // launcher is not used there: under the mount of an AppImage it is a path that is gone when the program
+        // exits, and an entry that points at it is broken at the next start.
+        let own = match std::env::current_exe() {
+            Ok(exe) => crate::sys::startup::own_appimage(appimage.clone(), appdir.clone(), &exe),
+            Err(_) => None,
+        };
+        if let Some(appimage) = own {
+            return Ok(appimage);
+        }
         // The entry starts the launcher and not the copy of the program in a slot.
         if let Some(launcher) = sharex_core::paths::launcher_path() {
             return Ok(launcher);
         }
-        let (appimage, appdir) = crate::sys::startup::appimage_variables();
         resolve_exe(appimage, appdir, std::env::var_os("FLATPAK_ID").is_some(), std::env::current_exe())
     }
 

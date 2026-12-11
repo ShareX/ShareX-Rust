@@ -197,16 +197,21 @@ pub fn resolve_host(appimage: bool, sandboxed: bool, exe: std::io::Result<PathBu
 }
 
 fn current_host() -> Result<PathBuf, String> {
+    // The AppImage is told by the program that is running: the launcher of an AppImage is a path under the
+    // mount of the AppImage, and that path is gone when the program exits. Only when this copy runs from an
+    // AppImage: another program's `$APPIMAGE` may be inherited.
+    let (appimage, appdir) = crate::sys::startup::appimage_variables();
+    let is_appimage = std::env::current_exe()
+        .ok()
+        .and_then(|exe| crate::sys::startup::own_appimage(appimage, appdir, &exe))
+        .is_some();
     // The host is registered next to the launcher, so that the path of it does not change with the slot.
     let exe = match sharex_core::paths::effective_executable_path() {
         Some(path) => Ok(path),
         None => Err(std::io::Error::new(std::io::ErrorKind::NotFound, "the path of the program is not known")),
     };
-    // Only when this copy runs from an AppImage: another program's `$APPIMAGE` may be inherited.
-    let (appimage, appdir) = crate::sys::startup::appimage_variables();
-    let appimage = exe.as_ref().is_ok_and(|exe| crate::sys::startup::own_appimage(appimage, appdir, exe).is_some());
     let sandboxed = Path::new("/.flatpak-info").exists() || std::env::var_os("SNAP").is_some_and(|s| !s.is_empty());
-    resolve_host(appimage, sandboxed, exe, Path::is_file)
+    resolve_host(is_appimage, sandboxed, exe, Path::is_file)
 }
 
 /// Whether the host is registered for this browser for the current user.

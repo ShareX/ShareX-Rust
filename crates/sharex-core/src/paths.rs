@@ -401,14 +401,28 @@ fn linux_special_folder(name: &str, dirs: &LinuxDirs) -> Option<PathBuf> {
 /// of the program in the slot.
 pub const LAUNCHER_PATH_ENV: &str = "SHAREX_LAUNCHER_PATH";
 
+/// The name of the launcher: `sharex-launcher`, with the suffix of the system on Windows.
+///
+/// The path the environment holds is only the launcher when the file has this name: anything else is another
+/// program, and the path of it is not a path that may be written into an entry of the system.
+const LAUNCHER_FILE_NAME: &str = if cfg!(windows) { "sharex-launcher.exe" } else { "sharex-launcher" };
+
 /// The path of the launcher, when the launcher says where it is and it is really there.
 ///
-/// A path that is not a file is not the launcher: the program that is running is then the one to point at. The
-/// path comes from the environment of the process and from nowhere else.
+/// A path that is not a file of its own is not the launcher: the program that is running is then the one to point
+/// at. A link is not followed either, so that a path that leads somewhere else cannot be written into an entry of
+/// the system. The path comes from the environment of the process and from nowhere else.
 pub fn launcher_path() -> Option<PathBuf> {
     let path = std::env::var_os(LAUNCHER_PATH_ENV).filter(|value| !value.is_empty())?;
     let path = PathBuf::from(path);
-    if path.is_file() { Some(path) } else { None }
+    // The link is not followed: the file has to be there itself.
+    if !std::fs::symlink_metadata(&path).is_ok_and(|metadata| metadata.is_file()) {
+        return None;
+    }
+    if path.file_name().and_then(|name| name.to_str()) != Some(LAUNCHER_FILE_NAME) {
+        return None;
+    }
+    Some(path)
 }
 
 /// The path of the program to point at: the launcher when there is one, else the program that is running.
@@ -1095,6 +1109,45 @@ mod tests {
         }
         assert_eq!(launcher_path(), None);
         assert_eq!(effective_executable_path(), std::env::current_exe().ok());
+
+        unsafe {
+            std::env::remove_var(LAUNCHER_PATH_ENV);
+        }
+    }
+
+    /// Only the launcher itself is the launcher: another program with the name of nothing, and a link that
+    /// leads to the launcher, are not it.
+    #[test]
+    fn only_the_launcher_itself_is_the_launcher() {
+        let _guard = ENVIRONMENT.lock().unwrap_or_else(|error| error.into_inner());
+        let dir = temp_dir("launcher-itself");
+        let launcher = dir.join("sharex-launcher");
+        std::fs::write(&launcher, b"the launcher").expect("the launcher is written");
+
+        // The launcher itself is the launcher.
+        unsafe {
+            std::env::set_var(LAUNCHER_PATH_ENV, &launcher);
+        }
+        assert_eq!(launcher_path(), Some(launcher.clone()));
+
+        // A file with another name is another program, and not the launcher.
+        let other = dir.join("sharex");
+        std::fs::write(&other, b"another program").expect("the program is written");
+        unsafe {
+            std::env::set_var(LAUNCHER_PATH_ENV, &other);
+        }
+        assert_eq!(launcher_path(), None);
+
+        // A link with the name of the launcher is not the launcher: the link is not followed.
+        #[cfg(unix)]
+        {
+            let linked = temp_dir("launcher-link").join("sharex-launcher");
+            std::os::unix::fs::symlink(&launcher, &linked).expect("the link is made");
+            unsafe {
+                std::env::set_var(LAUNCHER_PATH_ENV, &linked);
+            }
+            assert_eq!(launcher_path(), None);
+        }
 
         unsafe {
             std::env::remove_var(LAUNCHER_PATH_ENV);
