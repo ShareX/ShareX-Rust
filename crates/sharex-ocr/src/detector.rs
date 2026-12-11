@@ -41,10 +41,10 @@ impl TextDetector {
             params: DbParams {
                 mean: config.floats("mean", [0.485, 0.456, 0.406]),
                 std: config.floats("std", [0.229, 0.224, 0.225]),
-                threshold: config.float("thresh", 0.3),
-                box_threshold: config.float("box_thresh", 0.6),
-                unclip_ratio: config.float("unclip_ratio", 1.5),
-                max_candidates: config.int("max_candidates", 1000),
+                threshold: config.parsed("thresh", 0.3),
+                box_threshold: config.parsed("box_thresh", 0.6),
+                unclip_ratio: config.parsed("unclip_ratio", 1.5),
+                max_candidates: config.parsed("max_candidates", 1000),
             },
         })
     }
