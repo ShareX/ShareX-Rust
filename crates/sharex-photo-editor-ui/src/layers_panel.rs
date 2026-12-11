@@ -432,14 +432,9 @@ fn measure(store: Rc<Cell<Bounds<Pixels>>>) -> impl IntoElement {
 }
 
 impl PhotoEditorWindow {
-    /// The active document's entry.
-    fn active_entry_mut(&mut self) -> Option<&mut crate::documents::DocumentEntry> {
-        self.active.map(|i| &mut self.docs[i])
-    }
-
     /// `Editor.Commit(name)`: a history state recorded and the canvas redrawn.
     fn commit_layers(&mut self, name: Key, cx: &mut Context<Self>) {
-        if let Some(entry) = self.active_entry_mut() {
+        if let Some(entry) = self.active_entry() {
             entry.doc.commit(tr(name));
             entry.doc.invalidate(None);
         }
@@ -482,7 +477,7 @@ impl PhotoEditorWindow {
         if !self.layers.header.set_value(which, Some(key)) {
             return;
         }
-        let Some(entry) = self.active_entry_mut() else { return };
+        let Some(entry) = self.active_entry() else { return };
         let Some(layer) = entry.doc.active_mut() else { return };
         let field = match which {
             Percent::Opacity => &mut layer.opacity,
@@ -599,7 +594,7 @@ impl PhotoEditorWindow {
             controls::icon_button(("pe-layer-lock", n), tip, key, 16.0, (24.0, 22.0), checked)
                 .tip_styled(tip, crate::window::tooltip_style())
                 .on_click(cx.listener(move |v, _, _, cx| {
-                    let Some(entry) = v.active_entry_mut() else { return };
+                    let Some(entry) = v.active_entry() else { return };
                     let Some(layer) = entry.doc.find_layer_mut(id) else { return };
                     let field = match n {
                         0 => &mut layer.lock_transparency,
@@ -674,7 +669,7 @@ impl PhotoEditorWindow {
     /// (`_blend.SelectionChanged`, which fires when the item differs from the one selected, [`Header::pick`]): Pass
     /// Through is for groups only; a change is recorded, even to the mode the layer has.
     fn set_blend_mode(&mut self, mode: LayerBlendMode, cx: &mut Context<Self>) {
-        let Some(entry) = self.active_entry_mut() else { return };
+        let Some(entry) = self.active_entry() else { return };
         let Some(layer) = entry.doc.active_mut() else { return };
         if mode == LayerBlendMode::PassThrough && !layer.is_group() {
             return;
@@ -907,7 +902,7 @@ impl PhotoEditorWindow {
         if !released || !drag.dragging || self.active.map(|i| self.docs[i].id) != Some(drag.doc) {
             return;
         }
-        let Some(entry) = self.active_entry_mut() else { return };
+        let Some(entry) = self.active_entry() else { return };
         let outcome = if drag.over_trash {
             entry.doc.delete_layers()
         } else if let Some((target, position)) = drag.drop {
@@ -923,7 +918,7 @@ impl PhotoEditorWindow {
         match outcome {
             CommandOutcome::Message(key) => self.show_message(tr(key).to_string(), window, cx),
             CommandOutcome::Committed(_) => {
-                if let Some(entry) = self.active_entry_mut() {
+                if let Some(entry) = self.active_entry() {
                     entry.doc.invalidate(None);
                 }
             }
@@ -1118,7 +1113,7 @@ fn layer_row(
         .when(layer.visible, |d| d.child(icon(icons::EYE, 16.0, c::TEXT)))
         .on_any_mouse_down(cx.listener(move |v, e: &MouseDownEvent, _, cx| {
             cx.stop_propagation();
-            let Some(entry) = v.active_entry_mut() else { return };
+            let Some(entry) = v.active_entry() else { return };
             let shown = press_eye(&mut entry.doc, id, e.modifiers.alt);
             v.commit_layers(if shown { s::LayersPanel_ShowLayer } else { s::LayersPanel_HideLayer }, cx);
         }));
@@ -1154,7 +1149,7 @@ fn layer_row(
                 .child(icon(if expanded { icons::CHEVRON_DOWN } else { icons::CHEVRON_RIGHT }, 10.0, c::TEXT))
                 .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |v, _, _, cx| {
-                    if let Some(entry) = v.active_entry_mut()
+                    if let Some(entry) = v.active_entry()
                         && let Some(g) = entry.doc.find_layer_mut(id).and_then(Layer::as_group_mut)
                     {
                         g.expanded = !g.expanded;
@@ -1183,13 +1178,13 @@ fn layer_row(
                 if crate::menu_bar::ctrl_held(&e.modifiers) {
                     cx.stop_propagation();
                     let mode = if e.modifiers.shift { SelectionMode::Add } else if e.modifiers.alt { SelectionMode::Subtract } else { SelectionMode::Replace };
-                    let Some(entry) = v.active_entry_mut() else { return };
+                    let Some(entry) = v.active_entry() else { return };
                     let outcome = load_layer_transparency(&mut entry.doc, id, mode);
                     v.layer_outcome(outcome, window, cx);
                     return;
                 }
                 // The row hears the press too and selects the layer.
-                if let Some(entry) = v.active_entry_mut() {
+                if let Some(entry) = v.active_entry() {
                     entry.doc.editing_mask = false;
                 }
             })),
@@ -1208,7 +1203,7 @@ fn layer_row(
                 .child(img(ImageSource::Render(image)).size(px(30.0)).object_fit(ObjectFit::Contain))
                 .on_any_mouse_down(cx.listener(move |v, e: &MouseDownEvent, _, cx| {
                     cx.stop_propagation();
-                    let Some(entry) = v.active_entry_mut() else { return };
+                    let Some(entry) = v.active_entry() else { return };
                     let doc = &mut entry.doc;
                     if e.modifiers.shift {
                         let Some(layer) = doc.find_layer_mut(id) else { return };
@@ -1264,7 +1259,7 @@ fn layer_row(
                     .when(background, |d| {
                         d.cursor_pointer().on_mouse_down(MouseButton::Left, cx.listener(move |v, _, window, cx| {
                             cx.stop_propagation();
-                            if let Some(entry) = v.active_entry_mut() {
+                            if let Some(entry) = v.active_entry() {
                                 select_layer(&mut entry.doc, id, false, false);
                             }
                             v.execute("layer.fromBackground", window, cx);
