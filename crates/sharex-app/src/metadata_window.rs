@@ -630,14 +630,7 @@ fn icon_button(id: &'static str, icon_key: &'static str, label: &'static str, en
         .flex()
         .items_center()
         .text_color(hsla(sharex_ui::controls::button_text(sharex_ui::controls::ButtonContent::TextBlock, enabled, p).rest))
-        .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, enabled, p), text_block(label, cx)))
-}
-
-/// A `TextBlock` inside a button's `StackPanel`: the TextBlock font, not the Inter of a button's own text.
-fn text_block(text: &'static str, cx: &App) -> gpui::Div {
-    let theme = Theme::get(cx);
-    // The line is `icon_label`'s, as Avalonia rounds it.
-    div().text_font(theme.font_family).font_weight(FontWeight::NORMAL).child(sharex_ui::rounded_text::rounded_text(text))
+        .child(sharex_ui::fields::icon_label(8.0, |size| sharex_ui::controls::button_icon(icon_key, size, false, enabled, p), sharex_ui::fields::button_text_block(label, cx)))
 }
 
 impl Render for MetadataWindow {

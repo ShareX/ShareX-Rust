@@ -69,13 +69,6 @@ impl Colors {
     }
 }
 
-/// Captured pixels per window point on a monitor ([`MonitorInfo::pixels_per_point`]): the monitor's scale when
-/// `logical` is just the rounded scaled width (as on X11 at fractional scales), else `bounds.width / logical.2` (as on
-/// macOS when every monitor is captured at the highest scale or on mixed-scale Wayland).
-pub(crate) fn pixels_per_point(m: &MonitorInfo) -> f32 {
-    m.pixels_per_point()
-}
-
 /// A label's text, shaped, and its capsule size in device independent pixels (`MeasureLabel`).
 struct Label {
     line: gpui::ShapedLine,
@@ -111,7 +104,7 @@ struct Geometry {
 
 impl Geometry {
     fn new(screen: Rect, monitors: &[MonitorInfo]) -> Self {
-        Self { screen: RectF::from(screen), monitors: monitors.iter().map(|m| (m.bounds, pixels_per_point(m) as f64)).collect() }
+        Self { screen: RectF::from(screen), monitors: monitors.iter().map(|m| (m.bounds, m.pixels_per_point() as f64)).collect() }
     }
 
     /// The scale of the monitor a desktop point is on, for the sizes of what is drawn around it.
@@ -138,7 +131,7 @@ impl RulerOverlay {
     /// Capture pixels per window point in `window`, which covers `monitor`. A layer surface is sized by the compositor,
     /// so it is the real viewport that counts, as in Region Capture; elsewhere the monitor's own scale.
     fn window_scale(&self, window: &Window, monitor: usize) -> f32 {
-        if self.layer { image_scale(window, self.monitors[monitor].bounds.width) } else { pixels_per_point(&self.monitors[monitor]) }
+        if self.layer { image_scale(window, self.monitors[monitor].bounds.width) } else { self.monitors[monitor].pixels_per_point() }
     }
 
     /// `ToScreen`: the desktop pixel under a window point.
@@ -656,15 +649,15 @@ mod tests {
             scale_factor,
             logical: (0.0, 0.0, logical_width, 100.0),
         };
-        assert_eq!(pixels_per_point(&monitor(3000, 2000.0, 1.5)), 1.5);
+        assert_eq!(monitor(3000, 2000.0, 1.5).pixels_per_point(), 1.5);
         // macOS captures a 1x display next to a Retina one at 2x.
-        assert_eq!(pixels_per_point(&monitor(3840, 1920.0, 1.0)), 2.0);
+        assert_eq!(monitor(3840, 1920.0, 1.0).pixels_per_point(), 2.0);
     }
 
     #[test]
     fn layer_bounds_use_logical_size_and_never_empty() {
         let m = MonitorInfo { id: 0, name: String::new(), primary: true, bounds: sharex_capture::PixelRect { x: 0, y: 0, width: 3840, height: 2160 }, scale_factor: 1.25, logical: (0.0, 0.0, 3072.0, 1728.0) };
-        assert_eq!(pixels_per_point(&m), 1.25);
+        assert_eq!(m.pixels_per_point(), 1.25);
         let b = layer_bounds(&m);
         assert_eq!((f32::from(b.size.width), f32::from(b.size.height)), (3072.0, 1728.0));
         let empty = MonitorInfo { id: 0, logical: (0.0, 0.0, 0.0, 0.0), ..m };

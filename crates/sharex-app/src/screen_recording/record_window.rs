@@ -1023,21 +1023,6 @@ impl ScreenRecordWindow {
         }
     }
 
-    fn virtual_screen_bounds() -> PixelRect {
-        let monitors = sharex_capture::monitors().unwrap_or_default();
-        monitors
-            .iter()
-            .map(|m| PixelRect::new(m.bounds.x, m.bounds.y, m.bounds.width, m.bounds.height))
-            .reduce(|a, b| {
-                let x = a.x.min(b.x);
-                let y = a.y.min(b.y);
-                let r = a.right().max(b.right());
-                let bot = a.bottom().max(b.bottom());
-                PixelRect::new(x, y, (r - x).max(0) as u32, (bot - y).max(0) as u32)
-            })
-            .unwrap_or(PixelRect::new(0, 0, 1920, 1080))
-    }
-
     fn pointer_px(&self, pos: gpui::Point<Pixels>, window: &Window) -> (i32, i32) {
         sharex_capture::cursor_position().unwrap_or_else(|| {
             if let Some(lm) = self.layer_monitor {
@@ -1083,7 +1068,7 @@ impl ScreenRecordWindow {
             self.state.recording_region.width,
             self.state.recording_region.height,
         );
-        let bounds = Self::virtual_screen_bounds();
+        let bounds = super::manager::virtual_screen_bounds();
         if self.state.drag_region_to(candidate, bounds) {
             self.reconfigure_geometry(window, cx);
             cx.notify();

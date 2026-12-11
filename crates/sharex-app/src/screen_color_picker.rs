@@ -8,7 +8,7 @@
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
-use crate::ruler::{layer_bounds, pixels_per_point};
+use crate::ruler::layer_bounds;
 use gpui::{
     canvas, div, point, px, size, AnyWindowHandle, App, AppContext, BorderStyle, Bounds, ClipboardItem, Context,
     DispatchPhase, Entity, FocusHandle, FontWeight, Hitbox, HitboxBehavior, InteractiveElement, IntoElement,
@@ -79,7 +79,7 @@ struct ScreenColorPicker {
 
 impl ScreenColorPicker {
     fn window_scale(&self, window: &Window, monitor: usize) -> f32 {
-        if self.layer { image_scale(window, self.monitors[monitor].bounds.width) } else { pixels_per_point(&self.monitors[monitor]) }
+        if self.layer { image_scale(window, self.monitors[monitor].bounds.width) } else { self.monitors[monitor].pixels_per_point() }
     }
 
     /// The desktop pixel under a window point.
