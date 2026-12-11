@@ -663,19 +663,10 @@ impl ImageResizerWindow {
     }
 
     fn on_list_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let m = e.keystroke.modifiers;
-        let key = e.keystroke.key.as_str();
-        if is_select_all_key(key, m, Modifiers::secondary_key(cx)) {
-            self.update_selection(ImageList::select_all, window, cx);
-        } else if is_nav_modifiers(m) {
-            let before = self.list.active_row();
-            match key {
-                "up" => self.update_selection(|list| list.move_selection(-1, m.shift), window, cx),
-                "down" => self.update_selection(|list| list.move_selection(1, m.shift), window, cx),
-                "home" => self.update_selection(|list| list.select_to_edge(false, m.shift), window, cx),
-                "end" => self.update_selection(|list| list.select_to_edge(true, m.shift), window, cx),
-                _ => return,
-            }
+        let Some(key) = ListKey::of(e, cx) else { return };
+        let before = self.list.active_row();
+        self.update_selection(|list| key.apply(list), window, cx);
+        if key.moves() {
             if let Some(row) = self.list.active_row() {
                 self.list_scroll.scroll_to_item(row);
             }
@@ -683,8 +674,6 @@ impl ImageResizerWindow {
             if self.list.active_row() != before {
                 sharex_ui::focus::moved_without_adorner(window, cx);
             }
-        } else {
-            return;
         }
         cx.stop_propagation();
     }
@@ -964,6 +953,68 @@ impl ImageResizerWindow {
             .when(!self.message.trim().is_empty(), |d| {
                 d.child(tool_panel(p).child(div().font_weight(FontWeight::SEMIBOLD).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(self.message.clone()))))
             })
+    }
+}
+
+/// A key an image list handles (`ListBox`): Select All, or a move of the selection by one row or to an end, extending
+/// it with Shift.
+#[derive(Clone, Copy)]
+pub(crate) enum ListKey {
+    SelectAll,
+    Step(i64, bool),
+    Edge(bool, bool),
+}
+
+/// A list [`ListKey`] works on.
+pub(crate) trait SelectionList {
+    fn step(&mut self, delta: i64, extend: bool);
+    fn to_edge(&mut self, last: bool, extend: bool);
+    fn all(&mut self);
+}
+
+impl SelectionList for ImageList {
+    fn step(&mut self, delta: i64, extend: bool) {
+        self.move_selection(delta, extend);
+    }
+    fn to_edge(&mut self, last: bool, extend: bool) {
+        self.select_to_edge(last, extend);
+    }
+    fn all(&mut self) {
+        self.select_all();
+    }
+}
+
+impl ListKey {
+    /// The list key `e` is, if any.
+    pub(crate) fn of(e: &KeyDownEvent, cx: &App) -> Option<Self> {
+        let m = e.keystroke.modifiers;
+        let key = e.keystroke.key.as_str();
+        if is_select_all_key(key, m, Modifiers::secondary_key(cx)) {
+            return Some(Self::SelectAll);
+        }
+        if !is_nav_modifiers(m) {
+            return None;
+        }
+        match key {
+            "up" => Some(Self::Step(-1, m.shift)),
+            "down" => Some(Self::Step(1, m.shift)),
+            "home" => Some(Self::Edge(false, m.shift)),
+            "end" => Some(Self::Edge(true, m.shift)),
+            _ => None,
+        }
+    }
+
+    /// Whether the key moves the keyboard to another row.
+    pub(crate) fn moves(self) -> bool {
+        !matches!(self, Self::SelectAll)
+    }
+
+    pub(crate) fn apply(self, list: &mut impl SelectionList) {
+        match self {
+            Self::SelectAll => list.all(),
+            Self::Step(delta, extend) => list.step(delta, extend),
+            Self::Edge(last, extend) => list.to_edge(last, extend),
+        }
     }
 }
 

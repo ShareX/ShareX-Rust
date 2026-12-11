@@ -5,16 +5,17 @@
 //!
 //! Clicking the preview opens it in the image viewer (`OnPreviewPointerPressed`, TL-28).
 
+use crate::image_resizer_window::ListKey;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
 use crate::tool_style::{path_text, section_heading, tool_panel};
-use crate::image_resizer_window::{cut_label, drop_hint, image_bounds, image_count_text, is_nav_modifiers, is_select_all_key, paint_checkerboard, row_label, ImageList};
+use crate::image_resizer_window::{cut_label, drop_hint, image_bounds, image_count_text, paint_checkerboard, row_label, ImageList};
 use gpui::component::input::{InputEvent, InputState};
 use gpui::{
     canvas, div, point, prelude::FluentBuilder, px, relative, size, Animation, AnimationExt, AnyElement, App, AppContext, Bounds,
     ClickEvent, Context, Corners, Entity, ExternalPaths, FocusHandle, FontWeight, InteractiveElement, IntoElement,
-    KeyDownEvent, Modifiers, ParentElement, Pixels, Render, RenderImage, ScrollHandle, SharedString,
+    KeyDownEvent, ParentElement, Pixels, Render, RenderImage, ScrollHandle, SharedString,
     StatefulInteractiveElement, Styled, Subscription, Task, TitlebarOptions, Window, WindowBounds, WindowOptions,
 };
 use sharex_core::text::enum_description;
@@ -696,19 +697,10 @@ impl ImageConverterWindow {
     }
 
     fn on_list_key_down(&mut self, e: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        let m = e.keystroke.modifiers;
-        let key = e.keystroke.key.as_str();
-        if is_select_all_key(key, m, Modifiers::secondary_key(cx)) {
-            self.update_selection(ImageList::select_all, window, cx);
-        } else if is_nav_modifiers(m) {
-            let before = self.list.active_row();
-            match key {
-                "up" => self.update_selection(|list| list.move_selection(-1, m.shift), window, cx),
-                "down" => self.update_selection(|list| list.move_selection(1, m.shift), window, cx),
-                "home" => self.update_selection(|list| list.select_to_edge(false, m.shift), window, cx),
-                "end" => self.update_selection(|list| list.select_to_edge(true, m.shift), window, cx),
-                _ => return,
-            }
+        let Some(key) = ListKey::of(e, cx) else { return };
+        let before = self.list.active_row();
+        self.update_selection(|list| key.apply(list), window, cx);
+        if key.moves() {
             if let Some(row) = self.list.active_row() {
                 self.list_scroll.scroll_to_item(row);
             }
@@ -716,8 +708,6 @@ impl ImageConverterWindow {
             if self.list.active_row() != before {
                 sharex_ui::focus::moved_without_adorner(window, cx);
             }
-        } else {
-            return;
         }
         cx.stop_propagation();
     }
