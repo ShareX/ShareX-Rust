@@ -590,12 +590,7 @@ pub(crate) fn auto_combo(id: &'static str, text: Option<SharedString>, placehold
 
 /// How wide `text` is in the theme's 13px font, rounded up.
 fn text_width(text: &str, weight: FontWeight, window: &Window, cx: &App) -> f32 {
-    if text.is_empty() {
-        return 0.0;
-    }
-    let font = gpui::Font { weight, ..sharex_ui::fonts::font(Theme::get(cx).font_family) };
-    let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-    f32::from(window.text_system().layout_line(text, px(13.0), &[run], None).width).ceil()
+    sharex_ui::fields::text_width(text, Theme::get(cx).font_family, weight, 13.0, window)
 }
 
 /// `ProgressBar Height="4" IsIndeterminate="True"`.

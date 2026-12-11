@@ -859,9 +859,7 @@ impl ScrollingCaptureWindow {
 
 /// How wide `text` is in the theme's 13px font at Normal weight, rounded up.
 fn text_width(text: &str, window: &Window, cx: &App) -> f32 {
-    let font = gpui::Font { weight: FontWeight::NORMAL, ..sharex_ui::fonts::font(Theme::get(cx).font_family) };
-    let run = gpui::TextRun { len: text.len(), font, color: gpui::black(), background_color: None, underline: None, strikethrough: None };
-    f32::from(window.text_system().layout_line(text, px(13.0), &[run], None).width).ceil()
+    sharex_ui::fields::text_width(text, Theme::get(cx).font_family, FontWeight::NORMAL, 13.0, window)
 }
 
 /// `Button.compact`: 34 high, padding 10,4, an icon and a `TextBlock` 7 apart. The icon takes the button's

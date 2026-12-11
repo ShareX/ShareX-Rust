@@ -269,7 +269,8 @@ pub fn watermark_text_width(text: &str, window: &Window, cx: &App) -> f32 {
     text_width(text, crate::Theme::get(cx).font_family, FontWeight::SEMIBOLD, 13.0, window)
 }
 
-fn text_width(text: &str, family: &'static str, weight: FontWeight, size: f32, window: &Window) -> f32 {
+/// How wide `text` is in `family` at `weight` and `size`, rounded up to whole pixels.
+pub fn text_width(text: &str, family: &'static str, weight: FontWeight, size: f32, window: &Window) -> f32 {
     if text.is_empty() {
         return 0.0;
     }
