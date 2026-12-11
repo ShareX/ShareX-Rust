@@ -726,9 +726,7 @@ pub fn run_detected(options: StartOptions, startup: sharex_core::paths::Personal
     }
     // Linux and macOS: the passwords and tokens C# saves encrypted go to the system's secret store, not the file
     // (#1282). Asked for at the first save, so it costs the start nothing.
-    if !paths.sandbox {
-        sharex_uploaders::legacy_secrets::enable_os_secret_store();
-    }
+    sharex_uploaders::legacy_secrets::set_up_secret_store(&paths);
     let mut state = AppState::load(paths);
     // The settings files that could not be read are shown with the personal folder errors, before any window.
     let mut startup_errors = startup.errors;

@@ -49,6 +49,8 @@ pub fn try_run(args: &[String]) -> Option<i32> {
         eprintln!("{}: {}", error.caption(), error.message());
     }
     let paths = startup.paths;
+    // As the app does, or a token refreshed here would be saved outside the secret store.
+    sharex_uploaders::legacy_secrets::set_up_secret_store(&paths);
     let backup = paths.backup_folder();
     let app_config: ApplicationConfig = settings::load(&paths.application_config_file(), Some(&backup));
     let custom_dir = app_config.custom_uploaders_config_path.as_deref().unwrap_or("");

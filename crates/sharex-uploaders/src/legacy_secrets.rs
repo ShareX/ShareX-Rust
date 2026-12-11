@@ -125,15 +125,28 @@ fn store_account(id: &str) -> String {
     format!("UploadersConfig:{id}")
 }
 
-/// Whether saving puts the values in the secret store: off until the app asks for it ([`enable_os_secret_store`]),
-/// so a test that saves the settings never writes to the user's Keychain.
+/// Whether saving puts the values in the secret store: off until a run asks for it ([`set_up_secret_store`]), so a
+/// test that saves the settings never writes to the user's Keychain.
 static STORE_REQUESTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
-/// Off Windows, keeps the `[JsonEncrypt]` values in the system's secret store when they are saved. The store is first
+/// Set in the sandbox, which leaves the store off on purpose.
+static STORE_LEFT_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// Whether a run with these paths keeps its secrets in the system's secret store: every run but the sandbox.
+pub fn uses_secret_store(paths: &sharex_core::paths::AppPaths) -> bool {
+    !paths.sandbox
+}
+
+/// Called by whatever loads the settings and may save them (the app and the `sharex` verbs), before it does. Off
+/// Windows, keeps the `[JsonEncrypt]` values in the system's secret store when they are saved. The store is first
 /// asked at the first save, not at start: where it does not answer (a Linux session without a Secret Service), the
 /// values stay in the file, readable by its owner only, as before. Windows encrypts them with DPAPI instead.
-pub fn enable_os_secret_store() {
-    STORE_REQUESTED.store(!crate::sys::HAS_DPAPI, std::sync::atomic::Ordering::Relaxed);
+pub fn set_up_secret_store(paths: &sharex_core::paths::AppPaths) {
+    if uses_secret_store(paths) {
+        STORE_REQUESTED.store(!crate::sys::HAS_DPAPI, std::sync::atomic::Ordering::Relaxed);
+    } else {
+        STORE_LEFT_OFF.store(true, std::sync::atomic::Ordering::Relaxed);
+    }
 }
 
 /// Whether the secret store was asked for and answers (asked once).
@@ -525,6 +538,11 @@ impl LegacySecrets {
         self.entries.is_empty()
     }
 
+    /// Whether a value that was loaded, or dropped since, is kept in the secret store.
+    fn holds_store_ids(&self) -> bool {
+        !self.retired.is_empty() || self.entries.iter().any(|e| store_id(&e.blob).is_some())
+    }
+
     /// How many encrypted values were loaded, and how many of them could not be read here.
     pub fn counts(&self) -> (usize, usize) {
         (self.entries.len(), self.entries.iter().filter(|e| !e.readable).count())
@@ -756,6 +774,12 @@ pub(crate) fn protect(value: &mut Value, legacy: &LegacySecrets, restored: &BTre
     }
     if store_available() {
         return protect_with(value, legacy, restored, &store_protect_value);
+    }
+    let set_up = STORE_REQUESTED.load(std::sync::atomic::Ordering::Relaxed)
+        || STORE_LEFT_OFF.load(std::sync::atomic::Ordering::Relaxed);
+    // A run that skipped [`set_up_secret_store`] would save a changed value outside the store and delete its entry.
+    if !set_up && legacy.holds_store_ids() {
+        return Err("the secret store was not set up, so settings that use it are not saved".into());
     }
     Ok(())
 }
@@ -1338,10 +1362,87 @@ mod tests {
         assert_eq!(gone, vec![store_id(&saved.email_password).unwrap().to_string()]);
     }
 
+    #[test]
+    fn every_run_but_the_sandbox_uses_the_secret_store() {
+        let mut paths = sharex_core::paths::AppPaths { personal_folder: "p".into(), portable: false, sandbox: false };
+        assert!(uses_secret_store(&paths));
+        paths.portable = true;
+        assert!(uses_secret_store(&paths));
+        paths.sandbox = true;
+        assert!(!uses_secret_store(&paths));
+    }
+
+    /// The `sharex` verbs save a token an upload refreshed: it goes to the store, not the file.
+    #[test]
+    fn a_refreshed_sign_in_is_saved_in_the_secret_store() {
+        use crate::oauth::{OAuth2Info, OAuth2Token, OAuthAccount, RefreshedOAuth};
+        let token = |access: &str, refresh: &str| OAuth2Token { access_token: access.into(), refresh_token: refresh.into(), ..Default::default() };
+        let mut config = loaded(json!({"FTPAccountList": [{"Name": "a", "Host": "a.example", "Password": ""}]}));
+        config.ftp_account_list[0].password = Some("ftp secret".into());
+        config.box_oauth2_info = Some(OAuth2Info { token: Some(token("old access", "old refresh")), ..OAuth2Info::new("id", "client secret") });
+        let (saved, mut current) = stored_and_reloaded(&config);
+
+        let refreshed = RefreshedOAuth {
+            account: OAuthAccount::Box,
+            initial_token: Some(token("old access", "old refresh")),
+            token: token("new access", "new refresh"),
+        };
+        // The stored token is the one the upload started from, so the new one goes in.
+        assert_eq!(current.box_oauth2_info.as_ref().unwrap().token.as_ref().unwrap().access_token, "old access");
+        assert!(refreshed.store_into(&mut current));
+        let (again, secrets) = saved_and_refreshed_with(&current, &fake_store_protect).unwrap();
+
+        let text = legacy_value(&again).unwrap().to_string();
+        assert!(!text.contains("new access") && !text.contains("new refresh"), "a refreshed token is in plain text");
+        let stored = |config: &UploadersConfig| {
+            let token = config.box_oauth2_info.as_ref().unwrap().token.as_ref().unwrap();
+            [token.access_token.clone(), token.refresh_token.clone()]
+        };
+        let (old, new) = (stored(&saved), stored(&again));
+        assert_eq!(fake_store_read(&new[0]).as_deref(), Some("new access"));
+        assert_eq!(fake_store_read(&new[1]).as_deref(), Some("new refresh"));
+        assert!(!old.contains(&new[0]) && !old.contains(&new[1]));
+        let mut old_ids: Vec<String> = old.iter().map(|v| store_id(v).unwrap().to_string()).collect();
+        old_ids.sort();
+        assert_eq!(replaced_store_ids(&current.legacy_secrets, &secrets), old_ids);
+        assert_eq!(again.ftp_account_list[0].password, saved.ftp_account_list[0].password);
+    }
+
+    /// A run that never set the store up must not save over settings that use it. Windows uses DPAPI instead.
+    #[cfg(not(windows))]
+    #[test]
+    fn a_save_without_the_secret_store_set_up_is_refused() {
+        let (saved, mut config) = two_stored_ftp_accounts();
+        config.ftp_account_list[0].password = Some("changed".into());
+        // Asked first without the disk or the store, so that a missing guard fails here and reaches neither.
+        let error = prepare_save(&config).expect_err("the save is refused").to_string();
+        assert!(!error.contains("changed") && !error.contains("second"), "the message holds a value");
+
+        let dir = std::env::temp_dir().join(format!("sharex-uploaders-no-store-{}-{}", std::process::id(), fastrand::u64(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("UploadersConfig.json");
+        let before = legacy_value(&saved).unwrap().to_string();
+        std::fs::write(&path, &before).unwrap();
+        let secrets = config.legacy_secrets.clone();
+        assert!(config.save(&path, None).is_err());
+        assert_eq!(std::fs::read_to_string(&path).unwrap(), before, "the file keeps its references");
+        assert!(config.legacy_secrets == secrets, "no entry is given up");
+        let _ = std::fs::remove_dir_all(&dir);
+
+        // An entry that was dropped and not removed yet counts too.
+        config.legacy_secrets.forget_prefix("/FTPAccountList/");
+        assert!(prepare_save(&config).is_err());
+
+        // Settings that never used the store are saved as before.
+        let mut plain = loaded(json!({"EmailPassword": "$DPAPIEncrypted$AQAB"}));
+        plain.mega_password = "entered".into();
+        assert_eq!(prepare_save(&plain).unwrap().0.mega_password, "entered");
+    }
+
     /// `config` saved with the tests' store and loaded again, and what the file holds.
     fn stored_and_reloaded(config: &UploadersConfig) -> (UploadersConfig, UploadersConfig) {
         let (saved, _) = saved_and_refreshed_with(config, &fake_store_protect).unwrap();
-        let mut raw = serde_json::to_value(&saved).unwrap();
+        let mut raw = legacy_value(&saved).unwrap();
         let found = unprotect_tree(&mut raw, &fake_store_read);
         let mut reloaded: UploadersConfig = serde_json::from_value(raw).unwrap();
         reloaded.legacy_secrets = LegacySecrets::build(&legacy_value(&reloaded).unwrap(), found);
