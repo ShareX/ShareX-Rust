@@ -702,6 +702,11 @@ mod tests {
     use image::AnimationDecoder;
     use image::codecs::gif::GifDecoder;
 
+    /// A new folder under the temp folder for one test, named after `label`.
+    fn test_dir(label: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("sharex-gif-{label}-{}", uuid::Uuid::new_v4()))
+    }
+
     fn solid_bgra(width: u32, height: u32, stride: usize, b: u8, g: u8, r: u8, a: u8) -> Vec<u8> {
         let mut buf = vec![0xAAu8; stride * height as usize];
         for y in 0..height as usize {
@@ -718,7 +723,7 @@ mod tests {
 
     #[test]
     fn encodes_variable_delays_deduplicates_and_reports_progress() {
-        let dir = std::env::temp_dir().join(format!("sharex-gif-test-{}", uuid::Uuid::new_v4()));
+        let dir = test_dir("test");
         let output = dir.join("recorded.gif");
         let w = 16;
         let h = 12;
@@ -867,7 +872,7 @@ mod tests {
 
     #[test]
     fn round_trips_frames_with_a_global_palette_and_changed_rectangles() {
-        let dir = std::env::temp_dir().join(format!("sharex-gif-rt-{}", uuid::Uuid::new_v4()));
+        let dir = test_dir("rt");
         let (w, h) = (96u32, 64u32);
         let red = [220, 30, 30];
         let frames: Vec<(Vec<u8>, i64)> = (0..4)
@@ -909,7 +914,7 @@ mod tests {
 
     #[test]
     fn identical_frames_merge_into_the_previous_delay() {
-        let dir = std::env::temp_dir().join(format!("sharex-gif-dup-{}", uuid::Uuid::new_v4()));
+        let dir = test_dir("dup");
         let (w, h) = (64u32, 48u32);
         let a = scene(w, h, &[]);
         let b = scene(w, h, &[(40, 20, 4, [0, 90, 200])]);
@@ -930,7 +935,7 @@ mod tests {
 
     #[test]
     fn unchanged_frames_after_a_still_screen_cost_only_their_changes() {
-        let dir = std::env::temp_dir().join(format!("sharex-gif-small-{}", uuid::Uuid::new_v4()));
+        let dir = test_dir("small");
         let (w, h) = (320u32, 200u32);
         let frames: Vec<(Vec<u8>, i64)> = (0..10)
             .map(|i| (scene(w, h, &[(170 + i * 10, 20, 6, [10, 160, 60])]), i as i64 * 66_666_667))
@@ -951,7 +956,7 @@ mod tests {
 
     #[test]
     fn abort_removes_cache_and_output_file() {
-        let dir = std::env::temp_dir().join(format!("sharex-gif-abort-{}", uuid::Uuid::new_v4()));
+        let dir = test_dir("abort");
         let output = dir.join("aborted.gif");
         let writer = GifWriter::new(&output, 8, 8).unwrap();
         let frame = solid_bgra(8, 8, 32, 10, 20, 30, 255);
@@ -968,7 +973,7 @@ mod tests {
 
     #[test]
     fn abort_during_encoding_stops_between_frames_and_removes_partial_output() {
-        let dir = std::env::temp_dir().join(format!("sharex-gif-abort-mid-{}", uuid::Uuid::new_v4()));
+        let dir = test_dir("abort-mid");
         let output = dir.join("aborted.gif");
         let writer = GifWriter::new(&output, 16, 16).unwrap();
         let frames = 40u8;
@@ -1014,7 +1019,7 @@ mod tests {
 
     #[test]
     fn drop_without_finish_deletes_cache() {
-        let dir = std::env::temp_dir().join(format!("sharex-gif-drop-{}", uuid::Uuid::new_v4()));
+        let dir = test_dir("drop");
         let output = dir.join("dropped.gif");
         {
             let writer = GifWriter::new(&output, 8, 8).unwrap();
@@ -1073,7 +1078,7 @@ mod tests {
 
     #[test]
     fn rejects_zero_oversized_empty_and_mismatched_inputs() {
-        let dir = std::env::temp_dir().join(format!("sharex-gif-err-{}", uuid::Uuid::new_v4()));
+        let dir = test_dir("err");
         let output = dir.join("err.gif");
 
         assert!(GifWriter::new(&output, 0, 16).is_err());
@@ -1099,7 +1104,7 @@ mod tests {
 
     #[test]
     fn encodes_odd_and_one_by_one_and_single_color_gifs() {
-        let dir = std::env::temp_dir().join(format!("sharex-gif-odd-{}", uuid::Uuid::new_v4()));
+        let dir = test_dir("odd");
 
         // 1x1 single-color single-frame GIF: tests minimal palette, odd size, and last-frame delay.
         let one_px = solid_bgra(1, 1, 4, 40, 80, 120, 0);
@@ -1148,7 +1153,7 @@ mod tests {
 
     #[test]
     fn full_256_color_palette_never_collides_transparency_with_real_colors() {
-        let dir = std::env::temp_dir().join(format!("sharex-gif-256-{}", uuid::Uuid::new_v4()));
+        let dir = test_dir("256");
         // 17x16 = 272 pixels, using all 256 exact grayscale values 0..=255.
         let (w, h) = (17u32, 16u32);
         let make_frame = |f: &dyn Fn(usize, usize) -> u8| -> Vec<u8> {
@@ -1205,7 +1210,7 @@ mod tests {
 
     #[test]
     fn cumulative_centisecond_delays_do_not_drift_and_preserve_last_and_long_frames() {
-        let dir = std::env::temp_dir().join(format!("sharex-gif-delay-{}", uuid::Uuid::new_v4()));
+        let dir = test_dir("delay");
         let (w, h) = (8u32, 8u32);
 
         // 15 FPS over 1.000 s (15 distinct frames): must sum to exactly 100 cs with no drift.
@@ -1323,7 +1328,7 @@ mod tests {
 
     #[test]
     fn return_buffer_respects_queue_capacity() {
-        let dir = std::env::temp_dir().join(format!("sharex-gif-pool-{}", uuid::Uuid::new_v4()));
+        let dir = test_dir("pool");
         let output = dir.join("pool.gif");
         // 3840x2160 frame_bytes = 33_177_600 -> queue_capacity = 64 MiB / 31.6 MiB = 2.
         let writer = GifWriter::new(&output, 3840, 2160).unwrap();
