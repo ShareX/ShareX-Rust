@@ -8,8 +8,8 @@
 use crate::Applied;
 use image::RgbaImage;
 use sharex_core::image_effects::{Gradient, GradientMode, PresetEffect};
-use sharex_imaging::effects::skia::{self, DotNetRandom};
-use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, PremultipliedColorU8, Transform};
+use sharex_imaging::effects::skia::{self, from_pixmap, to_pixmap, DotNetRandom};
+use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
 
 type Px = [u8; 4];
 
@@ -93,28 +93,7 @@ pub(crate) fn unlock(w: u32, h: u32, px: Vec<Px>) -> RgbaImage {
     RgbaImage::from_raw(w, h, px.into_iter().flat_map(round_trip).collect()).expect("pixel count matches the size")
 }
 
-/// A premultiplied copy for drawing with tiny-skia.
-fn to_pixmap(image: &RgbaImage) -> Pixmap {
-    let mut pixmap = Pixmap::new(image.width().max(1), image.height().max(1)).expect("non-empty size");
-    for (dst, src) in pixmap.pixels_mut().iter_mut().zip(image.pixels()) {
-        let [r, g, b, a] = src.0;
-        *dst = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
-    }
-    pixmap
-}
 
-/// A straight-alpha copy of a tiny-skia pixmap.
-fn from_pixmap(pixmap: &Pixmap) -> RgbaImage {
-    let raw = pixmap
-        .pixels()
-        .iter()
-        .flat_map(|p: &PremultipliedColorU8| {
-            let c = p.demultiply();
-            [c.red(), c.green(), c.blue(), c.alpha()]
-        })
-        .collect();
-    RgbaImage::from_raw(pixmap.width(), pixmap.height(), raw).expect("pixel count matches the size")
-}
 
 /// `SkiaImageHelpers.CreateBitmap(width, height)`: a transparent canvas (at least 1 x 1).
 fn canvas(w: i32, h: i32) -> Pixmap {

@@ -5,6 +5,7 @@
 use crate::Applied;
 use image::{Rgba, RgbaImage};
 use sharex_core::image_effects::{Margins, PresetEffect};
+use sharex_imaging::effects::skia::{from_pixmap, to_pixmap};
 use tiny_skia::{FilterQuality, Paint, PathBuilder, Pattern, Pixmap, SpreadMode, Transform};
 
 type Px = [u8; 4];
@@ -18,25 +19,7 @@ const SIDE_RIGHT: i64 = 8;
 // ---------------------------------------------------------------------------------------------------------------------
 // Skia drawing
 
-/// A premultiplied copy for drawing (`SKBitmap` with `SKAlphaType.Premul`).
-fn to_pixmap(image: &RgbaImage) -> Pixmap {
-    let mut pixmap = Pixmap::new(image.width().max(1), image.height().max(1)).expect("non-empty size");
-    for (dst, src) in pixmap.pixels_mut().iter_mut().zip(image.pixels()) {
-        let Rgba([r, g, b, a]) = *src;
-        *dst = tiny_skia::ColorU8::from_rgba(r, g, b, a).premultiply();
-    }
-    pixmap
-}
 
-/// A straight-alpha copy of a pixmap.
-fn from_pixmap(pixmap: &Pixmap) -> RgbaImage {
-    let mut out = RgbaImage::new(pixmap.width(), pixmap.height());
-    for (dst, src) in out.pixels_mut().zip(pixmap.pixels()) {
-        let c = src.demultiply();
-        *dst = Rgba([c.red(), c.green(), c.blue(), c.alpha()]);
-    }
-    out
-}
 
 /// `SkiaImageHelpers.CreateBitmap(w, h)` cleared to `color` (`canvas.Clear(color)`).
 fn new_pixmap(w: u32, h: u32, color: Px) -> Pixmap {

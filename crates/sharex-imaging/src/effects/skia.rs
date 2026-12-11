@@ -6,6 +6,7 @@
 //! of a fully transparent pixel as black, as Skia would see it.
 
 use super::helpers::*;
+pub use super::helpers::{from_pixmap, to_pixmap};
 use image::RgbaImage;
 use tiny_skia::{Pixmap, PremultipliedColorU8};
 
