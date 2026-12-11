@@ -105,9 +105,8 @@ pub fn split_image(image: &RgbaImage, rows: u32, columns: u32) -> Result<Vec<Spl
 /// always PNG, with no padding and no separator between the name and the number.
 pub fn piece_file_name(original_file_path: &Path, piece_index: u32) -> String {
     // `Path.GetFileNameWithoutExtension` drops from the last dot, so a dotfile (`.hidden`) has an empty name, where
-    // `file_stem` keeps it whole.
-    let name = original_file_path.file_name().unwrap_or_default().to_string_lossy();
-    let original_file_name = name.rfind('.').map_or(&*name, |dot| &name[..dot]);
+    // `Path::file_stem` keeps it whole.
+    let original_file_name = crate::image_resizer::source_stem(original_file_path);
     format!("{original_file_name}{}.png", piece_index + 1)
 }
 

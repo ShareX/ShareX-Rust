@@ -224,7 +224,7 @@ pub fn suggested_file_name(source_path: Option<&Path>) -> String {
     if path.to_string_lossy().trim().is_empty() {
         return DEFAULT_FILE_NAME.to_string();
     }
-    format!("{}.ico", file_stem(path))
+    format!("{}.ico", crate::image_resizer::source_stem(path))
 }
 
 /// `File.WriteAllBytesAsync`, the write half of `SaveIconAsync`: write the icon bytes, creating or
@@ -471,20 +471,6 @@ fn palette_color(index: u32) -> Rgba<u8> {
 /// `AlignToFourBytes`.
 fn align_to_four(value: usize) -> usize {
     (value + 3) & !3
-}
-
-/// `Path.GetFileNameWithoutExtension`: the final component of `path`, cut at its last dot. A name
-/// that is only an extension (".gitignore") has an empty stem, a trailing dot is dropped, and a
-/// name with no dot is itself.
-fn file_stem(path: &Path) -> String {
-    let name = path
-        .file_name()
-        .map(|name| name.to_string_lossy().into_owned())
-        .unwrap_or_default();
-    match name.rfind('.') {
-        Some(dot) => name[..dot].to_string(),
-        None => name,
-    }
 }
 
 /// The fraction of the canvas pixel at `pixel` covered by the span [`start`, `start` + `length`]:
