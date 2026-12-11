@@ -8,6 +8,9 @@
 //! area: their border widths aren't scanned (#1080), but the views in `sharex-editor` and `sharex-region` build
 //! `sharex_ui` controls, so they record their window's scale too.
 
+mod common;
+
+use common::rust_files;
 use std::path::{Path, PathBuf};
 
 /// The crates scanned, under `crates/`.
@@ -24,17 +27,6 @@ const ALLOWED: &[(&str, &str, &str)] = &[
 ];
 
 const SIDES: &[&str] = &["", "_t", "_b", "_l", "_r", "_x", "_y"];
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
 
 /// The code of a file without its `//` comments, line by line.
 fn code_lines(text: &str) -> Vec<&str> {

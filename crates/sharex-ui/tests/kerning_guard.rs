@@ -4,7 +4,10 @@
 //! `sharex_ui::fonts::font` (a view's render runs before its root's text style applies), and a width is never added up from glyph advances, which
 //! can't kern (`sharex_ui::fonts::Shaper` shapes before a window exists).
 
-use std::path::{Path, PathBuf};
+mod common;
+
+use common::rust_files;
+use std::path::Path;
 
 /// Crates left as they are, each with why.
 const SKIPPED_CRATES: &[(&str, &str)] = &[
@@ -30,17 +33,6 @@ const PATTERNS: &[(&str, &str)] = &[
     (".layout_width(", "a character's width isn't kerned: shape the line (`sharex_ui::fonts::Shaper`)"),
     ("FontFeatures::default()", "text is shaped with `sharex_ui::fonts::features()`"),
 ];
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            rust_files(&path, out);
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
 
 /// Whether a crate draws with GPUI: its manifest depends on the `gpui` workspace dependency.
 fn uses_gpui(dir: &Path) -> bool {

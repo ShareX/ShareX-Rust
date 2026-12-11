@@ -2,20 +2,7 @@
 //! clears the box's undo steps even when the text stays the same, as Avalonia's `TextBox.Text` setter does. GPUI Kit's
 //! own `set_value` sends no event, so the same text set with it can't be seen and leaves the steps.
 
-use std::path::{Path, PathBuf};
-
-fn rust_files(dir: &Path, out: &mut Vec<PathBuf>) {
-    for entry in std::fs::read_dir(dir).unwrap().flatten() {
-        let path = entry.path();
-        if path.is_dir() {
-            if path.file_name().is_some_and(|n| n != "target" && n != "tests") {
-                rust_files(&path, out);
-            }
-        } else if path.extension().is_some_and(|e| e == "rs") {
-            out.push(path);
-        }
-    }
-}
+mod common;
 
 /// A call of the kit's three-argument `set_value(value, window, cx)` on the line: `set_text`'s shape.
 fn sets_a_box(line: &str) -> bool {
@@ -29,14 +16,8 @@ fn sets_a_box(line: &str) -> bool {
 
 #[test]
 fn text_set_from_code_goes_through_set_text() {
-    let crates = Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap();
-    let mut files = Vec::new();
-    for entry in std::fs::read_dir(crates).unwrap().flatten() {
-        let src = entry.path().join("src");
-        if src.is_dir() {
-            rust_files(&src, &mut files);
-        }
-    }
+    let crates = common::crates_dir();
+    let files = common::all_crate_sources();
     assert!(files.len() > 50, "found only {} source files under {}", files.len(), crates.display());
     let mut found = Vec::new();
     for file in files {
