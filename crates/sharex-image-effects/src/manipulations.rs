@@ -2,13 +2,11 @@
 //! `SkiaImageHelpers`, drawn as SkiaSharp draws them (`SkiaDrawing.DrawImage` picks a plain copy for a same-size,
 //! whole-pixel draw and Mitchell cubic sampling for anything else).
 
-use crate::Applied;
+use crate::{Px, apply_aspect_ratio, round_f32, Applied};
 use image::{Rgba, RgbaImage};
 use sharex_core::image_effects::{Margins, PresetEffect};
-use sharex_imaging::effects::skia::{from_pixmap, to_pixmap};
+use sharex_imaging::effects::skia::{filled_pixmap, from_pixmap, to_pixmap};
 use tiny_skia::{FilterQuality, Paint, PathBuilder, Pattern, Pixmap, SpreadMode, Transform};
-
-type Px = [u8; 4];
 
 /// `ImageSides` (the `AnchorStyles` flags `AutoCrop.Sides` stores).
 const SIDE_TOP: i64 = 1;
@@ -20,16 +18,6 @@ const SIDE_RIGHT: i64 = 8;
 // Skia drawing
 
 
-
-/// `SkiaImageHelpers.CreateBitmap(w, h)` cleared to `color` (`canvas.Clear(color)`).
-fn new_pixmap(w: u32, h: u32, color: Px) -> Pixmap {
-    crate::check_size(w as i64, h as i64);
-    let mut pixmap = Pixmap::new(w.max(1), h.max(1)).expect("non-empty size");
-    if color[3] > 0 {
-        pixmap.fill(tiny_skia::Color::from_rgba8(color[0], color[1], color[2], color[3]));
-    }
-    pixmap
-}
 
 /// The `w` x `h` image rectangle mapped through `matrix`, as a path.
 fn image_quad(w: f32, h: f32, matrix: Transform) -> Option<tiny_skia::Path> {
@@ -94,7 +82,7 @@ fn resize_image(src: RgbaImage, width: i32, height: i32) -> RgbaImage {
     if width < 1 || height < 1 || (src.width() as i32 == width && src.height() as i32 == height) {
         return src;
     }
-    let mut out = new_pixmap(width as u32, height as u32, [0; 4]);
+    let mut out = filled_pixmap(width as u32, height as u32, [0; 4]);
     let pm = to_pixmap(&src);
     let m = Transform::from_scale(width as f32 / src.width() as f32, height as f32 / src.height() as f32);
     draw_image(&mut out, &pm, m);
@@ -113,26 +101,9 @@ fn resize_image_fit(src: &RgbaImage, width: i32, height: i32, allow_enlarge: boo
     let rh = ((sh * scale) as i32).max(1);
     let x = if center { (width - rw) / 2 } else { 0 };
     let y = if center { (height - rh) / 2 } else { 0 };
-    let mut out = new_pixmap(width.max(1) as u32, height.max(1) as u32, back_color);
+    let mut out = filled_pixmap(width.max(1) as u32, height.max(1) as u32, back_color);
     draw_image_rect(&mut out, &to_pixmap(src), x as f32, y as f32, rw as f32, rh as f32);
     from_pixmap(&out)
-}
-
-/// `SkiaImageHelpers.ApplyAspectRatio`: a side of 0 follows the other with the image's aspect ratio.
-fn apply_aspect_ratio(width: i32, height: i32, image: &RgbaImage) -> (i32, i32) {
-    let (w, h) = (image.width() as f32, image.height() as f32);
-    if width == 0 {
-        (round_f32(height as f32 / h * w), height)
-    } else if height == 0 {
-        (width, round_f32(width as f32 / w * h))
-    } else {
-        (width, height)
-    }
-}
-
-/// `(int)Math.Round(float)`: rounded half to even, as .NET does.
-fn round_f32(v: f32) -> i32 {
-    (v as f64).round_ties_even() as i32
 }
 
 /// `SkiaImageHelpers.AddCanvas(img, margin, canvasColor)`: `None` for a zero margin or an empty result. The image
@@ -299,7 +270,7 @@ fn canvas(effect: &PresetEffect, src: RgbaImage) -> RgbaImage {
         margin
     };
     let c = effect.color("Color");
-    add_canvas(&src, margin, [c.r, c.g, c.b, c.a]).unwrap_or(src)
+    add_canvas(&src, margin, c.to_array()).unwrap_or(src)
 }
 
 /// `Crop.Apply`: the margins cut off; `None` when nothing is left.
@@ -350,7 +321,7 @@ fn force_proportions(effect: &PresetEffect, src: RgbaImage) -> Option<RgbaImage>
                 target_h = round_f32(w as f32 / target_ratio);
             }
             let c = effect.color("GrowFillColor");
-            Some(resize_image_fit(&src, target_w, target_h, false, true, [c.r, c.g, c.b, c.a]))
+            Some(resize_image_fit(&src, target_w, target_h, false, true, c.to_array()))
         }
         _ => Some(src),
     }
@@ -362,7 +333,7 @@ fn resize(effect: &PresetEffect, src: RgbaImage) -> RgbaImage {
     if width <= 0 && height <= 0 {
         return src;
     }
-    let (nw, nh) = apply_aspect_ratio(width, height, &src);
+    let (nw, nh) = apply_aspect_ratio(width, height, (src.width() as i32, src.height() as i32));
     let (w, h) = (src.width() as i32, src.height() as i32);
     match effect.enum_name("Mode") {
         "ResizeIfBigger" if w <= nw && h <= nh => return src,
@@ -412,7 +383,7 @@ fn rotate_image(src: &RgbaImage, angle: f32, upsize: bool, clip: bool) -> RgbaIm
         // `SkiaDrawing.DrawImage` copies a same-size image when the canvas has no transform (a whole turn).
         return src.clone();
     }
-    let mut out = new_pixmap(nw.max(1) as u32, nh.max(1) as u32, [0; 4]);
+    let mut out = filled_pixmap(nw.max(1) as u32, nh.max(1) as u32, [0; 4]);
     draw_image(&mut out, &to_pixmap(src), m);
     from_pixmap(&out)
 }
@@ -755,7 +726,7 @@ fn scale(effect: &PresetEffect, src: RgbaImage) -> RgbaImage {
     }
     let width = round_f32(wp / 100.0 * src.width() as f32);
     let height = round_f32(hp / 100.0 * src.height() as f32);
-    let (nw, nh) = apply_aspect_ratio(width, height, &src);
+    let (nw, nh) = apply_aspect_ratio(width, height, (src.width() as i32, src.height() as i32));
     resize_image(src, nw, nh)
 }
 
@@ -766,7 +737,7 @@ fn add_skew(src: &RgbaImage, x: i32, y: i32) -> RgbaImage {
     let (w, h) = (src.width() as i32, src.height() as i32);
     // In i64: `w + x.abs()` wraps for a skew near `i32::MAX`, which `.max(1)` would hide.
     crate::check_size(w as i64 + (x as i64).abs(), h as i64 + (y as i64).abs());
-    let mut out = new_pixmap((w + x.abs()).max(1) as u32, (h + y.abs()).max(1) as u32, [0; 4]);
+    let mut out = filled_pixmap((w + x.abs()).max(1) as u32, (h + y.abs()).max(1) as u32, [0; 4]);
     let (start_x, start_y) = (-x.min(0), -y.min(0));
     let (end_x, end_y) = (x.max(0), y.max(0));
     let p = [(start_x, start_y), (start_x + w - 1, end_y), (end_x, start_y + h - 1)];

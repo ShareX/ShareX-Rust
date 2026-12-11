@@ -486,7 +486,7 @@ impl EditorView {
         let picker = cx.new(|cx| ColorPicker::new(Rgba8 { r, g, b, a }, window, cx));
         let sub = cx.subscribe_in(&picker, window, move |this: &mut EditorView, _, e: &ColorPickerEvent, window, cx| {
             if let ColorPickerEvent::Changed(c) = *e {
-                this.set_effect_value(index, Value::Color([c.r, c.g, c.b, c.a]), false, window, cx);
+                this.set_effect_value(index, Value::Color(c.to_array()), false, window, cx);
             }
         });
         session.picker = Some((index, picker, sub));

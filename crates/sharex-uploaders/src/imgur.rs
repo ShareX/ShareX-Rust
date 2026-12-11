@@ -4,6 +4,7 @@ use crate::config::{AccountType, ImgurAlbumData, ImgurImageData, ImgurThumbnailT
 use crate::http::{self, Body, Job, Method, Multipart};
 use crate::oauth::{OAuth2Info, OAuth2Token};
 use crate::result::UploadResult;
+use crate::services::str_at;
 use crate::url;
 use serde_json::Value;
 use sharex_l10n::{tr, uploaders as s};
@@ -294,10 +295,6 @@ fn internal_upload(
         );
     }
     result
-}
-
-fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
-    v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
 }
 
 fn parse_error(response: &Value) -> Option<(String, String)> {

@@ -298,7 +298,7 @@ impl PhotoEditorWindow {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let swatch = div().w(px(width)).h(px(height)).map(|d| match color {
-            Some(c) => d.bg(hsla(sharex_theme::Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a })),
+            Some(c) => d.bg(hsla(crate::controls::color8(c))),
             None => d,
         });
         let done = Rc::new(done);
@@ -308,13 +308,7 @@ impl PhotoEditorWindow {
             .on_click(cx.listener(move |v, _, window, cx| {
                 let Some(handle) = window.window_handle().downcast::<PhotoEditorWindow>() else { return };
                 let done = done.clone();
-                let add: Rc<dyn Fn(Color, &mut gpui::App)> = Rc::new(move |c, cx| {
-                    let _ = handle.update(cx, |v, _, cx| {
-                        v.settings.swatches.push(crate::color_panels::setting_hex(c));
-                        v.panels_refreshed(crate::text_editing::Refresh::All);
-                        cx.notify();
-                    });
-                });
+                let add = crate::color_panels::add_to_swatches(handle);
                 let _ = v;
                 crate::color_picker::pick_color_with_swatches(window.window_handle(), initial, title, Some(add), move |picked, cx| {
                     if let Some(c) = picked {
@@ -842,7 +836,7 @@ impl PhotoEditorWindow {
             let text = content.to_string();
             state.set_text(text, window, cx);
         }
-        let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+        let accent = crate::controls::accent_border(cx);
         let inset = gpui::component::Size::XSmall.input_px();
         let room = move || sharex_ui::text_menu::beside_text(div().flex_1().flex_basis(px(0.0)).mx(inset).cursor_text());
         let c = sharex_theme::photo_editor::colors::FIELD;

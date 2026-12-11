@@ -13,7 +13,7 @@ mod builder;
 mod cubics;
 mod edge;
 mod fixed;
-mod geometry;
+pub(crate) mod geometry;
 mod hair;
 mod path_info;
 mod saa;

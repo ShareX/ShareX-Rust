@@ -190,7 +190,7 @@ pub fn set_permissions_at(
     })
     .to_string()
     .into_bytes();
-    http::request(job, errors, Method::Post, &endpoint, &[bearer], Body::Bytes(body, Some("application/json".into())))
+    http::request(job, errors, Method::Post, &endpoint, &[bearer], Body::json(body))
         .is_some_and(|r| r.is_success())
 }
 

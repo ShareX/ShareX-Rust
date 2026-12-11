@@ -4,8 +4,8 @@
 //! `sharex_tools::video_thumbnailer` on a background thread; the options are the task's tools settings
 //! (`VideoThumbnailOptions`), saved as they change. Created thumbnails are uploaded with the task when Upload is on.
 
-use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
+use crate::tool_style::{section_heading, tool_panel};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -621,14 +621,6 @@ impl VideoThumbnailerWindow {
     }
 }
 
-pub(crate) fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
-}
-
-pub(crate) fn heading(text: &'static str, p: &Palette) -> gpui::Div {
-    div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
-}
-
 pub(crate) fn row_label(text: &'static str, width: f32, p: &Palette) -> gpui::Div {
     div().w(px(width)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
@@ -652,7 +644,7 @@ impl Render for VideoThumbnailerWindow {
             .flex()
             .items_center()
             .gap(px(12.0))
-            .child(heading(tr(t::VideoThumbnailerWindow_Video), &p).flex_none())
+            .child(section_heading(tr(t::VideoThumbnailerWindow_Video), &p).flex_none())
             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(path_text))
             .child(text_button("vt-browse-video", tr(t::VideoThumbnailerWindow_Browse), idle, &p).when(idle, |d| d.on_click(cx.listener(|this, _, w, cx| this.browse_video(w, cx)))));
 
@@ -662,7 +654,7 @@ impl Render for VideoThumbnailerWindow {
         // `Grid RowDefinitions="Auto,..." RowSpacing="10"` at its desired height: the gaps Avalonia leaves, so at 125%
         // the rows end 3 device pixels lower than flex gaps of 12.5 put them (#1436).
         let thumbnail_rows = vec![
-            heading(tr(t::VideoThumbnailerWindow_Thumbnails), &p).into_any_element(),
+            section_heading(tr(t::VideoThumbnailerWindow_Thumbnails), &p).into_any_element(),
             row(Number::Count.label(), 125.0, self.numeric(Number::Count, true, box_height, &p, cx)).into_any_element(),
             row(tr(t::VideoThumbnailerWindow_Image_format), 125.0, self.combo(OpenCombo::Format, &p, window, cx)).into_any_element(),
             row(Number::MaxWidth.label(), 125.0, self.numeric(Number::MaxWidth, true, box_height, &p, cx)).into_any_element(),
@@ -690,7 +682,7 @@ impl Render for VideoThumbnailerWindow {
                 // them, as Avalonia rounds it: a pixel lower in a row the `Grid` made a pixel taller, at some scales.
                 .child({
                     let line = sharex_ui::size_to_content::text_block_line(15.0, theme.line_height);
-                    div().h(px(tracks[0])).flex_none().child(heading(tr(t::VideoThumbnailerWindow_Output), &p).mt(px(center(tracks[0] - margin, line, scale))).line_height(px(line)))
+                    div().h(px(tracks[0])).flex_none().child(section_heading(tr(t::VideoThumbnailerWindow_Output), &p).mt(px(center(tracks[0] - margin, line, scale))).line_height(px(line)))
                 })
                 .child({
                     let line = sharex_ui::size_to_content::text_block_line(13.0, theme.line_height);
@@ -743,7 +735,7 @@ impl Render for VideoThumbnailerWindow {
         let combined_header = {
             let view = cx.entity().downgrade();
             let on = o.combine_screenshots;
-            div().flex().items_center().min_h(px(30.0)).child(heading(tr(t::VideoThumbnailerWindow_Combined_contact_sheet), &p).flex_1()).child(sharex_ui::form::switch(
+            div().flex().items_center().min_h(px(30.0)).child(section_heading(tr(t::VideoThumbnailerWindow_Combined_contact_sheet), &p).flex_1()).child(sharex_ui::form::switch(
                 "vt-combine",
                 tr(t::VideoThumbnailerWindow_Combined_contact_sheet),
                 on,

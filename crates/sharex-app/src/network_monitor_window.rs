@@ -5,6 +5,7 @@
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
+use crate::tool_style::panel;
 use crate::state::AppState;
 use chrono::{DateTime, Local};
 use gpui::{
@@ -326,7 +327,7 @@ impl NetworkMonitorWindow {
         let running = self.monitoring.is_some();
         let (button_icon, button_label) =
             if running { (i::PAUSE, tr(t::NetworkMonitorWindow_Pause)) } else { (i::PLAY, tr(t::NetworkMonitorWindow_Start)) };
-        tool_panel(p)
+        panel(p)
             .p(px(12.0))
             .flex()
             .items_end()
@@ -388,7 +389,7 @@ impl NetworkMonitorWindow {
         let selected = TimeRange::ALL.iter().position(|r| *r == self.range).unwrap_or(0);
         let chart = self.monitor.chart(self.range, Local::now());
         let family = Theme::get(cx).font_family;
-        grow(tool_panel(p), 1.0)
+        grow(panel(p), 1.0)
             .min_h_0()
             .flex()
             .flex_col()
@@ -474,7 +475,7 @@ impl NetworkMonitorWindow {
         .track_scroll(&self.events_scroll)
         .size_full();
         let list = sharex_ui::scroll_bar::reserve(list, &self.events_scroll, cx);
-        grow(tool_panel(p), 1.15)
+        grow(panel(p), 1.15)
             .min_h_0()
             .flex()
             .flex_col()
@@ -558,10 +559,6 @@ fn milliseconds(value: f64) -> String {
 }
 
 /// `Border.tool-panel`: the panel background, a 1px border and radius 4 (padding is set by each panel).
-fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0))
-}
-
 /// `TextBlock.metric-label`: normal weight, secondary text.
 fn metric_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)

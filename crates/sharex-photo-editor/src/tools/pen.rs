@@ -1,6 +1,5 @@
 //! The Pen, Freeform Pen and Curvature Pen tools (`Tools/PenTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -276,8 +275,8 @@ impl Tool for PenTool {
     fn options(&self, _host: &dyn EditorHost) -> Vec<ToolOption> {
         let mut options = vec![
             mode_combo(self.mode),
-            ToolOption::Check { id: "autoadddelete", text: tr(s::PenTools_AutoAddDelete).into(), value: self.auto_add_delete, tooltip: None },
-            ToolOption::Check { id: "rubberband", text: tr(s::PenTools_RubberBand).into(), value: self.rubber_band, tooltip: None },
+            ToolOption::check("autoadddelete", s::PenTools_AutoAddDelete, self.auto_add_delete),
+            ToolOption::check("rubberband", s::PenTools_RubberBand, self.rubber_band),
         ];
         path_operation_buttons(&mut options);
         options
@@ -294,12 +293,6 @@ impl Tool for PenTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Freeform Pen (`FreeformPenTool`): a free-hand drag fitted with curves; Magnetic follows edges.
@@ -393,7 +386,7 @@ impl Tool for FreeformPenTool {
         let mut options = vec![
             mode_combo(self.mode),
             ToolOption::number("curvefit", tr(s::PenTools_CurveFitColon).into(), 0.5, 10.0, self.curve_fit as f64, "0.0", Some("px".into())).with_increment(0.5),
-            ToolOption::Check { id: "magnetic", text: tr(s::PenTools_Magnetic).into(), value: self.magnetic, tooltip: None },
+            ToolOption::check("magnetic", s::PenTools_Magnetic, self.magnetic),
         ];
         path_operation_buttons(&mut options);
         options
@@ -410,12 +403,6 @@ impl Tool for FreeformPenTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Curvature Pen (`CurvaturePenTool`): each click adds a point the curve passes through; a click on the first
@@ -554,10 +541,4 @@ impl Tool for CurvaturePenTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

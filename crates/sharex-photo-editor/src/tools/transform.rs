@@ -1,6 +1,5 @@
 //! The Free Transform tool (`Tools/TransformTools.cs`' `TransformTool`).
 
-use std::any::Any;
 use std::cell::Cell;
 
 use sharex_l10n::photo_editor as s;
@@ -579,10 +578,4 @@ impl Tool for TransformTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

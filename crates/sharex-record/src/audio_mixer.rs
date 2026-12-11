@@ -229,6 +229,38 @@ impl AudioMixer {
             .copy_within(frames * Self::CHANNELS..(frames + FILTER_TAPS) * Self::CHANNELS, 0);
     }
 
+    /// The audio frame at timeline time `ns` (rounded down).
+    pub fn ns_to_frames(ns: i64) -> i64 {
+        ((ns as i128) * (Self::SAMPLE_RATE as i128) / 1_000_000_000) as i64
+    }
+
+    /// The timeline time of audio frame `frames`, in nanoseconds (rounded down).
+    pub fn frames_to_ns(frames: i64) -> i64 {
+        ((frames as i128) * 1_000_000_000 / (Self::SAMPLE_RATE as i128)) as i64
+    }
+
+    /// Reads `block`-sized pieces from `*first_frame` up to timeline time `until_ns` and hands each to `write` with its
+    /// first frame, moving `*first_frame` on. Only whole blocks are read unless `partial`, which also reads the rest.
+    pub fn drain_until(
+        &self,
+        block: &mut [i16],
+        first_frame: &mut i64,
+        until_ns: i64,
+        partial: bool,
+        mut write: impl FnMut(&[i16], i64) -> anyhow::Result<()>,
+    ) -> anyhow::Result<()> {
+        let end_frame = Self::ns_to_frames(until_ns.max(0));
+        let block_frames = (block.len() / Self::CHANNELS) as i64;
+        while *first_frame + block_frames <= end_frame || (partial && *first_frame < end_frame) {
+            let count = block_frames.min(end_frame - *first_frame) as usize;
+            let out = &mut block[..count * Self::CHANNELS];
+            self.read(*first_frame, out);
+            write(out, *first_frame)?;
+            *first_frame += count as i64;
+        }
+        Ok(())
+    }
+
     /// Reads interleaved stereo 16-bit PCM starting at `first_frame` into `destination`.
     /// Any unwritten frames (gaps) produce silence (`0`).
     pub fn read(&self, first_frame: i64, destination: &mut [i16]) {
@@ -260,10 +292,6 @@ impl AudioMixer {
 mod tests {
     use super::*;
 
-    fn frames_to_ns(frames: i64) -> i64 {
-        ((frames as i128) * 1_000_000_000 / (AudioMixer::SAMPLE_RATE as i128)) as i64
-    }
-
     #[test]
     fn mixes_both_sources_with_gain_and_clipping() {
         let clock = Arc::new(RecordingClock::new());
@@ -276,9 +304,9 @@ mod tests {
 
         // Write two consecutive packets so filter lookahead flushes the first 256 frames.
         mixer.write(AudioMixer::SOURCE_SYSTEM, 0, n, &sys_pkt, 2.0, false); // 0.5
-        mixer.write(AudioMixer::SOURCE_SYSTEM, frames_to_ns(n as i64), n, &sys_pkt, 2.0, false);
+        mixer.write(AudioMixer::SOURCE_SYSTEM, AudioMixer::frames_to_ns(n as i64), n, &sys_pkt, 2.0, false);
         mixer.write(AudioMixer::SOURCE_MICROPHONE, 0, n, &mic_pkt, 0.5, false); // 0.25
-        mixer.write(AudioMixer::SOURCE_MICROPHONE, frames_to_ns(n as i64), n, &mic_pkt, 0.5, false);
+        mixer.write(AudioMixer::SOURCE_MICROPHONE, AudioMixer::frames_to_ns(n as i64), n, &mic_pkt, 0.5, false);
 
         let mut out = vec![0i16; 128 * 2];
         mixer.read(0, &mut out);
@@ -287,8 +315,8 @@ mod tests {
 
         // Overdrive gain clips cleanly to i16::MAX without wrapping.
         let loud = vec![1.0f32; n * 2];
-        mixer.write(AudioMixer::SOURCE_SYSTEM, frames_to_ns(512), n, &loud, 4.0, true);
-        mixer.write(AudioMixer::SOURCE_SYSTEM, frames_to_ns(512 + n as i64), n, &loud, 4.0, false);
+        mixer.write(AudioMixer::SOURCE_SYSTEM, AudioMixer::frames_to_ns(512), n, &loud, 4.0, true);
+        mixer.write(AudioMixer::SOURCE_SYSTEM, AudioMixer::frames_to_ns(512 + n as i64), n, &loud, 4.0, false);
         let mut clipped = vec![0i16; 64 * 2];
         mixer.read(512, &mut clipped);
         assert!(clipped.iter().all(|&s| s == i16::MAX));
@@ -305,7 +333,7 @@ mod tests {
         mixer.write(AudioMixer::SOURCE_SYSTEM, 1_000_000, 256, &tone, 1.0, false);
         mixer.write(
             AudioMixer::SOURCE_SYSTEM,
-            1_000_000 + frames_to_ns(256),
+            1_000_000 + AudioMixer::frames_to_ns(256),
             256,
             &tone,
             1.0,
@@ -313,7 +341,7 @@ mod tests {
         );
         mixer.write(
             AudioMixer::SOURCE_SYSTEM,
-            1_000_000 + frames_to_ns(5000),
+            1_000_000 + AudioMixer::frames_to_ns(5000),
             256,
             &tone,
             1.0,
@@ -321,7 +349,7 @@ mod tests {
         );
         mixer.write(
             AudioMixer::SOURCE_SYSTEM,
-            1_000_000 + frames_to_ns(5256),
+            1_000_000 + AudioMixer::frames_to_ns(5256),
             256,
             &tone,
             1.0,
@@ -339,10 +367,10 @@ mod tests {
         // NaN sample becomes 0 rather than poisoning output.
         let mut bad = vec![f32::NAN; 128 * 2];
         bad[0] = f32::INFINITY;
-        mixer.write(AudioMixer::SOURCE_MICROPHONE, 1_000_000 + frames_to_ns(6000), 128, &bad, 1.0, true);
+        mixer.write(AudioMixer::SOURCE_MICROPHONE, 1_000_000 + AudioMixer::frames_to_ns(6000), 128, &bad, 1.0, true);
         mixer.write(
             AudioMixer::SOURCE_MICROPHONE,
-            1_000_000 + frames_to_ns(6128),
+            1_000_000 + AudioMixer::frames_to_ns(6128),
             128,
             &bad,
             1.0,
@@ -365,7 +393,7 @@ mod tests {
         mixer.write(AudioMixer::SOURCE_SYSTEM, 0, 480, &pkt, 1.0, false);
         mixer.write(
             AudioMixer::SOURCE_SYSTEM,
-            frames_to_ns(480 + 200),
+            AudioMixer::frames_to_ns(480 + 200),
             480,
             &pkt,
             1.0,
@@ -373,7 +401,7 @@ mod tests {
         );
         mixer.write(
             AudioMixer::SOURCE_SYSTEM,
-            frames_to_ns(960 + 200),
+            AudioMixer::frames_to_ns(960 + 200),
             480,
             &pkt,
             1.0,

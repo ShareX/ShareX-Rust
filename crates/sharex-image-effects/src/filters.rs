@@ -5,13 +5,11 @@
 //! on lock and premultiplies it again on unlock. [`lock`] and [`unlock`] do the same round trip, so the loops see the
 //! values the C# loops see.
 
-use crate::Applied;
+use crate::{Px, color, next_inclusive, stop_px, Applied};
 use image::RgbaImage;
 use sharex_core::image_effects::{Gradient, GradientMode, PresetEffect};
-use sharex_imaging::effects::skia::{self, from_pixmap, to_pixmap, DotNetRandom};
+use sharex_imaging::effects::skia::{self, from_pixmap, par_rows_px as par_rows, skia_round_trip, to_pixmap, DotNetRandom};
 use tiny_skia::{FillRule, Paint, PathBuilder, Pixmap, Transform};
-
-type Px = [u8; 4];
 
 const TRANSPARENT: Px = [0, 0, 0, 0];
 
@@ -65,32 +63,14 @@ pub(crate) fn apply(effect: &PresetEffect, image: RgbaImage) -> Applied {
 // ---------------------------------------------------------------------------------------------------------------------
 // Pixels
 
-/// A straight pixel stored premultiplied by Skia (`SkMulDiv255Round`) and read back straight, as a `SkiaPixelBuffer`
-/// lock sees it.
-fn round_trip(c: Px) -> Px {
-    let a = c[3];
-    match a {
-        0 => TRANSPARENT,
-        255 => c,
-        _ => {
-            let un = |v: u8| {
-                let prod = v as u32 * a as u32 + 128;
-                let p = (prod + (prod >> 8)) >> 8;
-                ((p as f32 * 255.0 / a as f32).round() as u32).min(255) as u8
-            };
-            [un(c[0]), un(c[1]), un(c[2]), a]
-        }
-    }
-}
-
 /// `new SkiaPixelBuffer(bmp, true)`: the straight pixels of the premultiplied bitmap.
 pub(crate) fn lock(image: &RgbaImage) -> Vec<Px> {
-    image.as_raw().chunks_exact(4).map(|c| round_trip([c[0], c[1], c[2], c[3]])).collect()
+    image.as_raw().chunks_exact(4).map(|c| skia_round_trip([c[0], c[1], c[2], c[3]])).collect()
 }
 
 /// `SkiaPixelBuffer.Unlock`: the pixels written back to a premultiplied bitmap.
 pub(crate) fn unlock(w: u32, h: u32, px: Vec<Px>) -> RgbaImage {
-    RgbaImage::from_raw(w, h, px.into_iter().flat_map(round_trip).collect()).expect("pixel count matches the size")
+    RgbaImage::from_raw(w, h, px.into_iter().flat_map(skia_round_trip).collect()).expect("pixel count matches the size")
 }
 
 
@@ -101,45 +81,10 @@ fn canvas(w: i32, h: i32) -> Pixmap {
     Pixmap::new(w.max(1) as u32, h.max(1) as u32).expect("non-empty size")
 }
 
-/// Builds `w` x `h` pixels row by row, rows split over the CPU cores (`Parallel.For` over rows).
-fn par_rows(w: usize, h: usize, f: impl Fn(usize, &mut [Px]) + Sync) -> Vec<Px> {
-    crate::check_size(w as i64, h as i64);
-    let mut out = vec![TRANSPARENT; w * h];
-    let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(h.max(1));
-    if threads <= 1 || w * h < 65_536 {
-        for (y, row) in out.chunks_mut(w.max(1)).enumerate() {
-            f(y, row);
-        }
-    } else {
-        let rows_per = h.div_ceil(threads);
-        std::thread::scope(|s| {
-            for (chunk_index, chunk) in out.chunks_mut(rows_per * w).enumerate() {
-                let f = &f;
-                s.spawn(move || {
-                    for (i, row) in chunk.chunks_mut(w).enumerate() {
-                        f(chunk_index * rows_per + i, row);
-                    }
-                });
-            }
-        });
-    }
-    out
-}
-
 /// `ImageColorMatrix.Apply` of a GDI+ style matrix given by its Skia 4 x 5 form (`CreateFilter`'s transpose).
 fn color_matrix(image: &RgbaImage, m: &[f32; 20]) -> RgbaImage {
     let read = RgbaImage::from_raw(image.width(), image.height(), lock(image).into_iter().flatten().collect()).expect("same size");
     skia::color_matrix(&read, m)
-}
-
-/// A color property as a straight pixel.
-fn color(effect: &PresetEffect, name: &str) -> Px {
-    let c = effect.color(name);
-    [c.r, c.g, c.b, c.a]
-}
-
-fn stop_px(stop: &sharex_core::image_effects::GradientStop) -> Px {
-    [stop.color.r, stop.color.g, stop.color.b, stop.color.a]
 }
 
 /// `SkiaColorMatrixManager.Mask(opacity, color)`: every pixel the color, its alpha scaled by the color's alpha and
@@ -860,11 +805,6 @@ fn add_shadow(
 // ---------------------------------------------------------------------------------------------------------------------
 // Slice (`SkiaImageHelpers.Slice`)
 
-/// `RandomFast.Next(min, max)`: `min` to `max` inclusive, from the shared generator.
-fn random_fast(rng: &mut DotNetRandom, min: i32, max: i32) -> i32 {
-    if min == max { min } else { rng.next_range(min, max.saturating_add(1)) }
-}
-
 /// `Slice.Apply`: rows cut into strips of random height, each shifted left or right by a random amount. C# draws
 /// from one shared, unseeded `Random`, so the strips differ from run to run there as here.
 fn slice(effect: &PresetEffect, image: &RgbaImage) -> RgbaImage {
@@ -878,11 +818,11 @@ fn slice_with(image: &RgbaImage, min_height: i32, max_height: i32, min_shift: i3
     let mut out = RgbaImage::new(image.width(), image.height());
     let mut y = 0;
     while y < h {
-        let height = random_fast(rng, min_height, max_height);
-        let shift = if random_fast(rng, 0, 1) == 0 {
-            random_fast(rng, -max_shift, -min_shift)
+        let height = next_inclusive(rng, min_height, max_height);
+        let shift = if next_inclusive(rng, 0, 1) == 0 {
+            next_inclusive(rng, -max_shift, -min_shift)
         } else {
-            random_fast(rng, min_shift, max_shift)
+            next_inclusive(rng, min_shift, max_shift)
         };
         // `DrawImage(bmp, destRect, sourceRect)` at the same size: the strip copied, cut at the image's edges.
         for sy in y..(y + height).min(h) {
@@ -978,7 +918,7 @@ fn torn_edges_with(image: &RgbaImage, depth: i32, range: i32, sides: i64, curved
         let end_x = if has(RIGHT) && vertical_count > 1 { w - depth } else { w };
         let mut x = start_x;
         while x < end_x {
-            points.push((x, random_fast(rng, 0, depth)));
+            points.push((x, next_inclusive(rng, 0, depth)));
             x += range;
         }
     } else {
@@ -991,7 +931,7 @@ fn torn_edges_with(image: &RgbaImage, depth: i32, range: i32, sides: i64, curved
         let end_y = if has(BOTTOM) && horizontal_count > 1 { h - depth } else { h };
         let mut y = start_y;
         while y < end_y {
-            points.push((w - depth + random_fast(rng, 0, depth), y));
+            points.push((w - depth + next_inclusive(rng, 0, depth), y));
             y += range;
         }
     } else {
@@ -1004,7 +944,7 @@ fn torn_edges_with(image: &RgbaImage, depth: i32, range: i32, sides: i64, curved
         let end_x = if has(LEFT) && vertical_count > 1 { depth } else { 0 };
         let mut x = start_x;
         while x >= end_x {
-            points.push((x, h - depth + random_fast(rng, 0, depth)));
+            points.push((x, h - depth + next_inclusive(rng, 0, depth)));
             x = (x / range - 1) * range;
         }
     } else {
@@ -1017,7 +957,7 @@ fn torn_edges_with(image: &RgbaImage, depth: i32, range: i32, sides: i64, curved
         let end_y = if has(TOP) && horizontal_count > 1 { depth } else { 0 };
         let mut y = start_y;
         while y >= end_y {
-            points.push((random_fast(rng, 0, depth), y));
+            points.push((next_inclusive(rng, 0, depth), y));
             y = (y / range - 1) * range;
         }
     } else {

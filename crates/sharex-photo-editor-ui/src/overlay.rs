@@ -2,12 +2,14 @@
 //! from the canvas's top left. Strokes get a halo that contrasts with them (`GetHaloPen`): black at 200 for light
 //! pens, white at 200 for dark ones.
 
-use gpui::{point, px, size, App, Bounds, Corners, Hsla, Pixels, Point, SharedString, TextRun, Window};
-use sharex_photo_editor::color::Color;
+use gpui::{point, px, size, App, Bounds, Corners, Pixels, Point, SharedString, TextRun, Window};
 use sharex_photo_editor::tools::view::ScreenPoint;
 use sharex_photo_editor::tools::{OverlayFill, OverlayItem, OverlayPen, ScreenFigure, ScreenSegment};
 use sharex_theme::accent::contrast_ratio;
 use sharex_theme::Rgba8;
+use sharex_ui::hsla;
+
+use crate::controls::color8;
 
 /// A pen as painted: its colour, width and dash phase (4 on, 4 off) if dashed.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -29,14 +31,6 @@ const LABEL: Rgba8 = Rgba8 { r: 30, g: 30, b: 30, a: 200 };
 const LIGHT_TEXT: Rgba8 = Rgba8::rgb(0xFFFFFF);
 const DARK_TEXT: Rgba8 = Rgba8::rgb(0x111111);
 
-fn rgba8(c: Color) -> Rgba8 {
-    Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a }
-}
-
-fn hsla(c: Rgba8) -> Hsla {
-    gpui::rgba(((c.r as u32) << 24) | ((c.g as u32) << 16) | ((c.b as u32) << 8) | c.a as u32).into()
-}
-
 fn pen(p: &OverlayPen, accent: Rgba8) -> Pen {
     match *p {
         OverlayPen::Light => Pen { color: WHITE, width: 1.0, dash: Some(0.0) },
@@ -44,7 +38,7 @@ fn pen(p: &OverlayPen, accent: Rgba8) -> Pen {
         OverlayPen::Accent => Pen { color: accent, width: 1.0, dash: None },
         OverlayPen::White => Pen { color: WHITE, width: 1.0, dash: None },
         OverlayPen::Ants(phase) => Pen { color: WHITE, width: 1.0, dash: Some(phase as f32) },
-        OverlayPen::Solid { color, width } => Pen { color: rgba8(color), width: width as f32, dash: None },
+        OverlayPen::Solid { color, width } => Pen { color: color8(color), width: width as f32, dash: None },
     }
 }
 
@@ -68,7 +62,7 @@ pub fn text_on(background: Rgba8) -> Rgba8 {
 fn fill_color(f: &OverlayFill, accent: Rgba8) -> Rgba8 {
     match f {
         OverlayFill::Accent => accent,
-        OverlayFill::Color(c) => rgba8(*c),
+        OverlayFill::Color(c) => color8(*c),
     }
 }
 
@@ -207,14 +201,14 @@ pub fn paint(items: &[OverlayItem], origin: Point<Pixels>, accent: Rgba8, window
                 stroke(&outer, origin, 1.0, halo(pen.color), window);
                 stroke_pen(&circle_points(*center, *radius), origin, pen, window);
             }
-            OverlayItem::Ring { center, radius, color, width } => stroke(&circle_points(*center, *radius), origin, *width as f32, rgba8(*color), window),
+            OverlayItem::Ring { center, radius, color, width } => stroke(&circle_points(*center, *radius), origin, *width as f32, color8(*color), window),
             OverlayItem::Polyline { points, color, width } => {
                 let pts: Vec<(f32, f32)> = points.iter().map(|p| (p.x as f32, p.y as f32)).collect();
-                stroke(&pts, origin, *width as f32, rgba8(*color), window);
+                stroke(&pts, origin, *width as f32, color8(*color), window);
             }
             OverlayItem::Area { figures, color } => {
                 let figs: Vec<Vec<(f32, f32)>> = figures.iter().map(|f| f.iter().map(|p| (p.x as f32, p.y as f32)).collect()).collect();
-                fill_polygons(&figs, origin, rgba8(*color), window);
+                fill_polygons(&figs, origin, color8(*color), window);
             }
             OverlayItem::Path { figures, pen: p, fill } => {
                 let pen = pen(p, accent);

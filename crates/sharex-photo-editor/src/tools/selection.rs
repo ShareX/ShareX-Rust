@@ -1,6 +1,5 @@
 //! What the selection tools share (`Tools/SelectionToolBase.cs`), and the marquee tools (`Tools/MarqueeTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -136,7 +135,7 @@ impl SelectionBase {
             );
         }
         if anti_alias {
-            options.push(ToolOption::Check { id: "antialias", text: tr(s::Tools_AntiAlias).into(), value: self.anti_alias, tooltip: None });
+            options.push(ToolOption::check("antialias", s::Tools_AntiAlias, self.anti_alias));
         }
         options
     }
@@ -382,12 +381,6 @@ impl Tool for MarqueeTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Single Row and Single Column Marquee tools (`SingleLineMarqueeTool`): a one-pixel line across the document.
@@ -452,10 +445,4 @@ impl Tool for SingleLineMarqueeTool {
         self.base.set_common_option(id, &value);
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

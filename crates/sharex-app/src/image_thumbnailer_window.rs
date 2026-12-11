@@ -7,11 +7,8 @@
 //! the thumbnailer has no preview and leaves the selection alone when images are added, and clears it on Remove.
 
 use sharex_ui::fonts::TextFont as _;
-use crate::image_resizer_window::{
-    cut_label, drop_hint, image_count_text, is_nav_modifiers, is_select_all_key, parse_dimension, path_text, row_label,
-    section_heading,
-    tool_panel,
-};
+use crate::tool_style::{path_text, section_heading, tool_panel};
+use crate::image_resizer_window::{cut_label, drop_hint, image_count_text, is_nav_modifiers, is_select_all_key, parse_dimension, row_label};
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
     div, prelude::FluentBuilder, px, relative, size, App, AppContext, ClickEvent, Context, Entity, ExternalPaths,

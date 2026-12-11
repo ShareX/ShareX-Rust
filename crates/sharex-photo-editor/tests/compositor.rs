@@ -9,10 +9,6 @@ use common::*;
 use sharex_photo_editor::tiny_skia::Pixmap;
 use sharex_photo_editor::{Color, Layer, LayerBlendMode, Mask, PointI, RectI, Surface, compositor};
 
-fn f(v: f32) -> String {
-    v.to_string()
-}
-
 fn flat(layers: Vec<Layer>) -> Pixmap {
     compositor::flatten(&doc(layers))
 }

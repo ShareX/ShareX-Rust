@@ -17,6 +17,7 @@ use sharex_photo_editor::resources::{GradientDefinition, GradientStop};
 use sharex_theme::photo_editor::colors as c;
 use sharex_theme::Rgba8;
 use sharex_ui::hsla;
+use crate::controls::color8;
 
 use crate::controls;
 use sharex_ui::scroll_bar::ScrollBarExt;
@@ -26,10 +27,6 @@ use crate::window::PhotoEditorWindow;
 
 /// `Brushes.Gray`: the preview's and the stop swatches' outline.
 const GRAY: Rgba8 = Rgba8::rgb(0x808080);
-
-fn color8(c: Color) -> Rgba8 {
-    Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a }
-}
 
 /// The name a finished gradient keeps: the typed one (blank is "Custom"); named as a foreground preset whose stops
 /// don't follow the current colours, it becomes a fixed "Custom" one, as C# checks `IsDynamic` after naming it.
@@ -154,7 +151,7 @@ impl GradientEditorView {
                 let _ = view.update(cx, |v, cx| v.choose(i, window, cx));
             })
         });
-        let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+        let palette = crate::controls::editor_palette(cx);
         let count = self.presets.len();
         div()
             .id("pe-gradient-presets")
@@ -208,7 +205,7 @@ impl GradientEditorView {
         while self.stop_focus.len() < stops.len() {
             self.stop_focus.push((cx.focus_handle().tab_stop(true), cx.focus_handle().tab_stop(true)));
         }
-        let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+        let palette = crate::controls::editor_palette(cx);
         let can_delete = stops.len() > 2;
         let mut rows = Vec::new();
         for (i, stop) in stops.iter().enumerate() {
@@ -223,13 +220,7 @@ impl GradientEditorView {
                     let owner = window.window_handle();
                     let (gradient, view) = (gradient.clone(), view.clone());
                     let initial = gradient.borrow().stops.get(i).map_or(Color::BLACK, |s| s.color);
-                    let add: Rc<dyn Fn(Color, &mut App)> = Rc::new(move |c, cx| {
-                        let _ = editor.update(cx, |v, _, cx| {
-                            v.settings.swatches.push(crate::color_panels::setting_hex(c));
-                            v.panels_refreshed(crate::text_editing::Refresh::All);
-                            cx.notify();
-                        });
-                    });
+                    let add = crate::color_panels::add_to_swatches(editor);
                     crate::color_picker::pick_color_with_swatches(owner, initial, tr(s::GradientEditorDialog_StopColor), Some(add), move |picked, cx| {
                         let Some(c) = picked else { return };
                         if let Some(stop) = gradient.borrow_mut().stops.get_mut(i) {
@@ -283,7 +274,7 @@ impl Render for GradientEditorView {
         let list = self.preset_list(cx);
         let rows = self.stop_rows(window, cx);
         let gradient = self.gradient.clone();
-        let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+        let palette = crate::controls::editor_palette(cx);
         let add = controls::button("pe-gradient-add-stop", tr(s::GradientEditorDialog_AddStop), None).track_focus(&self.add_focus).on_click(cx.listener(move |v, _, _, cx| {
             // `new GradientStop(0.5f, gradient.Sample(0.5f))` at the end of the list.
             let mut g = gradient.borrow_mut();

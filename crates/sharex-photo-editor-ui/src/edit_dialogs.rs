@@ -99,16 +99,10 @@ pub(crate) fn color_button(
 ) -> AnyElement {
     let c = color.get();
     crate::controls::button_frame(id, title.clone(), None)
-        .child(div().w(px(40.0)).h(px(16.0)).bg(hsla(sharex_theme::Rgba8 { r: c.r, g: c.g, b: c.b, a: c.a })))
+        .child(div().w(px(40.0)).h(px(16.0)).bg(hsla(crate::controls::color8(c))))
         .on_click(cx.listener(move |_, _, window, cx| {
             let (owner, view, color, changed) = (window.window_handle(), cx.entity().downgrade(), color.clone(), changed.clone());
-            let add: Rc<dyn Fn(Color, &mut gpui::App)> = Rc::new(move |c, cx| {
-                let _ = editor.update(cx, |v, _, cx| {
-                    v.settings.swatches.push(crate::color_panels::setting_hex(c));
-                    v.panels_refreshed(crate::text_editing::Refresh::All);
-                    cx.notify();
-                });
-            });
+            let add = crate::color_panels::add_to_swatches(editor);
             crate::color_picker::pick_color_with_swatches(owner, color.get(), &title, Some(add), move |picked, cx| {
                 if let Some(c) = picked {
                     color.set(c);

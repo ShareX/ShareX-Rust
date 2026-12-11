@@ -1,6 +1,5 @@
 //! The Ruler tool (`Tools/RulerTool.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -134,9 +133,9 @@ impl Tool for RulerTool {
                 tooltip: None,
             },
             ToolOption::Separator,
-            ToolOption::Check { id: "scale", text: tr(s::RulerTool_UseMeasurementScale).into(), value: self.use_measurement_scale, tooltip: None },
+            ToolOption::check("scale", s::RulerTool_UseMeasurementScale, self.use_measurement_scale),
             ToolOption::Button { id: "straighten", text: tr(s::EditorCommands_StraightenLayer).into(), tooltip: Some(tr(s::RulerTool_StraightenTip).into()) },
-            ToolOption::Button { id: "clear", text: tr(s::EditorCommands_Clear).into(), tooltip: None },
+            ToolOption::button("clear", tr(s::EditorCommands_Clear)),
         ]
     }
 
@@ -154,10 +153,4 @@ impl Tool for RulerTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

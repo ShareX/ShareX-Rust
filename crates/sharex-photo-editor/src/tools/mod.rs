@@ -721,6 +721,11 @@ impl ToolOption {
         self
     }
 
+    /// A check box labelled with the catalog text of `key`.
+    pub fn check(id: &'static str, key: sharex_l10n::Key, value: bool) -> ToolOption {
+        ToolOption::Check { id, text: sharex_l10n::tr(key).into(), value, tooltip: None }
+    }
+
     pub fn button(id: &'static str, text: impl Into<String>) -> ToolOption {
         ToolOption::Button { id, text: text.into(), tooltip: None }
     }
@@ -799,8 +804,17 @@ pub trait Tool: Any {
     fn timer_tick(&mut self, _host: &mut dyn EditorHost) {}
     /// The result of a [`BusyJob`] this tool started.
     fn busy_finished(&mut self, _host: &mut dyn EditorHost, _result: BusyResult) {}
-    fn as_any(&self) -> &dyn Any;
-    fn as_any_mut(&mut self) -> &mut dyn Any;
+}
+
+impl dyn Tool {
+    /// The tool as `Any`, to downcast it to its concrete type.
+    pub fn as_any(&self) -> &dyn Any {
+        self
+    }
+
+    pub fn as_any_mut(&mut self) -> &mut dyn Any {
+        self
+    }
 }
 
 /// `ToolBase.KeyDown`: Enter commits and Escape cancels a pending operation.

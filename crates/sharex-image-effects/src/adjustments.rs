@@ -190,7 +190,7 @@ pub(crate) fn apply(effect: &PresetEffect, image: RgbaImage) -> Applied {
         "Gamma" => return Applied::Done(Some(change_gamma(&image, effect.float("Value")))),
         "ReplaceColor" => {
             let (s, t) = (effect.color("SourceColor"), effect.color("TargetColor"));
-            let out = replace_color(&image, [s.r, s.g, s.b, s.a], [t.r, t.g, t.b, t.a], effect.bool("AutoSourceColor"), effect.int("Threshold"));
+            let out = replace_color(&image, s.to_array(), t.to_array(), effect.bool("AutoSourceColor"), effect.int("Threshold"));
             return Applied::Done(Some(out));
         }
         "SelectiveColor" => {

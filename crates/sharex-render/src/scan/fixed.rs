@@ -99,3 +99,22 @@ pub fn fdot6_div(a: FDot6, b: FDot6) -> Fixed {
 pub fn clz(x: u32) -> u32 {
     x.leading_zeros()
 }
+
+fn cheap_distance(dx: FDot6, dy: FDot6) -> FDot6 {
+    let (dx, dy) = (dx.wrapping_abs(), dy.wrapping_abs());
+    if dx > dy { dx + (dy >> 1) } else { dy + (dx >> 1) }
+}
+
+/// `diff_to_shift`: how many times to halve a curve of this extent before it is flat enough.
+pub fn diff_to_shift(dx: FDot6, dy: FDot6, shift_aa: i32) -> i32 {
+    let mut dist = cheap_distance(dx, dy);
+    dist = (dist + (1 << 4)) >> (3 + shift_aa);
+    (32 - clz(dist as u32) as i32) >> 1
+}
+
+/// `cubic_delta_from_line`: how far a cubic strays from its chord.
+pub fn cubic_delta_from_line(a: FDot6, b: FDot6, c: FDot6, d: FDot6) -> FDot6 {
+    let one_third = ((a * 8 - b * 15 + 6 * c + d) * 19) >> 9;
+    let two_third = ((a + 6 * b - c * 15 + d * 8) * 19) >> 9;
+    one_third.wrapping_abs().max(two_third.wrapping_abs())
+}

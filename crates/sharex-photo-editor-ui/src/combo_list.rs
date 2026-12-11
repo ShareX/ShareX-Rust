@@ -78,7 +78,7 @@ pub(crate) fn combo<V: 'static>(spec: Combo, width: Rc<Cell<f32>>, set_open: Set
     let Combo { key, items, selected, text, open, enabled, min_width, fluent_glyph } = spec;
     let open = open && enabled;
     // The editor is always dark: its own palette, whatever ShareX's theme is.
-    let mut palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+    let mut palette = crate::controls::editor_palette(cx);
     let (accent, accent_text) = (palette.accent, palette.accent_foreground);
     // The keyboard as every combo box has it (`sharex_ui::combo`): Enter, Space, F4 and Alt+arrows open and close it,
     // the arrows select or move the highlight, Escape closes it, Tab closes it and moves on, typing finds an item; its

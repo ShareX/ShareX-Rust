@@ -7,7 +7,7 @@ use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
 use tiny_skia::{LineCap, Paint, PathBuilder, Pixmap, Stroke, Transform};
 
-use super::brush::{BrushBase, BrushKind, Painting, airbrush_button, check, percent};
+use super::brush::{BrushBase, BrushKind, Painting, airbrush_button, percent};
 use super::{EditorHost, OptionValue, Overlay, OverlayPen, ToolId, ToolInput, ToolOption};
 use crate::blend::LayerBlendMode;
 use crate::color::Color;
@@ -142,7 +142,7 @@ impl BrushKind for EraserKind {
             percent("opacity", s::EditorCommands_OpacityColon, base.opacity, None),
             percent("flow", s::Tools_FlowColon, base.flow, None),
             percent("smoothing", s::BrushToolBase_SmoothingColon, base.smoothing, None),
-            check("history", s::EraserTools_EraseToHistory, self.erase_to_history),
+            ToolOption::check("history", s::EraserTools_EraseToHistory, self.erase_to_history),
         ]
     }
 
@@ -270,7 +270,7 @@ impl BrushKind for BackgroundEraserKind {
                 tooltip: None,
             },
             ToolOption::number("tolerance", tr(s::Tools_ToleranceColon).into(), 0.0, 100.0, self.tolerance as f64, "0", Some("%".into())),
-            check("protect", s::EraserTools_ProtectForeground, self.protect_foreground),
+            ToolOption::check("protect", s::EraserTools_ProtectForeground, self.protect_foreground),
         ]
     }
 
@@ -376,7 +376,7 @@ impl BrushKind for SharpenKind {
         vec![
             base.brush_picker(),
             percent("strength", s::HdrToningEditor_StrengthColon, self.strength, None),
-            check("protect", s::ToningTools_ProtectDetail, self.protect_detail),
+            ToolOption::check("protect", s::ToningTools_ProtectDetail, self.protect_detail),
         ]
     }
     fn set_option(&mut self, _base: &mut BrushBase, _host: &mut dyn EditorHost, id: &str, value: &OptionValue) {
@@ -433,7 +433,7 @@ impl BrushKind for SmudgeKind {
         vec![
             base.brush_picker(),
             percent("strength", s::HdrToningEditor_StrengthColon, self.strength, None),
-            check("finger", s::ToningTools_FingerPainting, self.finger_painting),
+            ToolOption::check("finger", s::ToningTools_FingerPainting, self.finger_painting),
         ]
     }
     fn set_option(&mut self, _base: &mut BrushBase, _host: &mut dyn EditorHost, id: &str, value: &OptionValue) {
@@ -505,7 +505,7 @@ impl BrushKind for DodgeBurnKind {
             },
             percent("exposure", s::AdjustmentEditor_ExposureColon, self.exposure, None),
             airbrush_button(base.airbrush),
-            check("protect", s::ToningTools_ProtectTones, self.protect_tones),
+            ToolOption::check("protect", s::ToningTools_ProtectTones, self.protect_tones),
         ]
     }
     fn set_option(&mut self, _base: &mut BrushBase, _host: &mut dyn EditorHost, id: &str, value: &OptionValue) {
@@ -564,7 +564,7 @@ impl BrushKind for SpongeKind {
                 tooltip: None,
             },
             percent("flow", s::Tools_FlowColon, base.flow, None),
-            check("vibrance", s::Adjustments_Vibrance, self.vibrance),
+            ToolOption::check("vibrance", s::Adjustments_Vibrance, self.vibrance),
         ]
     }
     fn set_option(&mut self, _base: &mut BrushBase, _host: &mut dyn EditorHost, id: &str, value: &OptionValue) {

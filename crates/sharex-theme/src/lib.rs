@@ -46,6 +46,11 @@ impl Rgba8 {
         Self { a, ..self }
     }
 
+    /// The channels as `[r, g, b, a]`.
+    pub const fn to_array(self) -> [u8; 4] {
+        [self.r, self.g, self.b, self.a]
+    }
+
     /// Parses `#RGB`, `#ARGB`, `#RRGGBB` or `#AARRGGBB` (the XAML and ShareX settings formats).
     pub fn parse(text: &str) -> Option<Self> {
         let hex = text.trim().strip_prefix('#')?;

@@ -6,7 +6,7 @@ use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
 use tiny_skia::Pixmap;
 
-use super::brush::{BrushBase, BrushKind, Painting, check};
+use super::brush::{BrushBase, BrushKind, Painting};
 use super::{BusyJob, BusyResult, EditorHost, OptionValue, Overlay, OverlayPen, ToolId, ToolInput, ToolOption, dotnet_fixed, format_args, push_history, report_failure};
 use crate::blend::LayerBlendMode;
 use crate::color::{self, Color};
@@ -126,7 +126,7 @@ impl BrushKind for CloneStampKind {
     }
     fn options(&self, base: &BrushBase, _host: &dyn EditorHost) -> Vec<ToolOption> {
         let mut options = base.brush_options(true, true, true, true);
-        options.push(check("aligned", s::StampTools_Aligned, self.clone.aligned));
+        options.push(ToolOption::check("aligned", s::StampTools_Aligned, self.clone.aligned));
         options.push(sample_combo(self.clone.sample_all_layers));
         options
     }
@@ -194,8 +194,8 @@ impl BrushKind for PatternStampKind {
             width: 130.0,
             tooltip: None,
         });
-        options.push(check("aligned", s::StampTools_Aligned, self.aligned));
-        options.push(check("impressionist", s::StampTools_Impressionist, self.impressionist));
+        options.push(ToolOption::check("aligned", s::StampTools_Aligned, self.aligned));
+        options.push(ToolOption::check("impressionist", s::StampTools_Impressionist, self.impressionist));
         options
     }
     fn set_option(&mut self, _base: &mut BrushBase, host: &mut dyn EditorHost, id: &str, value: &OptionValue) {
@@ -304,7 +304,7 @@ impl BrushKind for HealingBrushKind {
         }
     }
     fn options(&self, base: &BrushBase, _host: &dyn EditorHost) -> Vec<ToolOption> {
-        vec![base.brush_picker(), check("aligned", s::StampTools_Aligned, self.clone.aligned), sample_combo(self.clone.sample_all_layers)]
+        vec![base.brush_picker(), ToolOption::check("aligned", s::StampTools_Aligned, self.clone.aligned), sample_combo(self.clone.sample_all_layers)]
     }
     fn set_option(&mut self, _base: &mut BrushBase, _host: &mut dyn EditorHost, id: &str, value: &OptionValue) {
         self.clone.set_option(id, value);
@@ -459,7 +459,7 @@ impl BrushKind for SpotHealingKind {
                 tooltip: None,
             });
         }
-        options.push(check("alllayers", s::Tools_SampleAllLayers, self.sample_all_layers));
+        options.push(ToolOption::check("alllayers", s::Tools_SampleAllLayers, self.sample_all_layers));
         options
     }
     fn set_option(&mut self, _base: &mut BrushBase, _host: &mut dyn EditorHost, id: &str, value: &OptionValue) {

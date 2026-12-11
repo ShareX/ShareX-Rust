@@ -607,16 +607,11 @@ impl RecorderBackend for LinuxNativeRecorder {
     }
 
     fn request_abort(&self) {
-        self.abort_requested.store(true, Ordering::Release);
-        self.stop_requested.store(true, Ordering::Release);
+        crate::raise_abort(&self.abort_requested, &self.stop_requested);
     }
 
     fn abort_handle(&self) -> Option<crate::AbortHandle> {
-        let (abort, stop) = (Arc::clone(&self.abort_requested), Arc::clone(&self.stop_requested));
-        Some(crate::AbortHandle::new(move || {
-            abort.store(true, Ordering::Release);
-            stop.store(true, Ordering::Release);
-        }))
+        Some(crate::flag_abort_handle(&self.abort_requested, &self.stop_requested, || {}))
     }
 
     fn wait(&mut self) -> Result<RecordingResult> {
@@ -675,8 +670,7 @@ impl RecorderBackend for LinuxNativeRecorder {
 impl Drop for LinuxNativeRecorder {
     fn drop(&mut self) {
         if !self.finished {
-            self.abort_requested.store(true, Ordering::Release);
-            self.stop_requested.store(true, Ordering::Release);
+            crate::raise_abort(&self.abort_requested, &self.stop_requested);
         }
         if let Some(handle) = self.worker.take() {
             let _ = handle.join();

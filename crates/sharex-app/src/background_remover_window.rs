@@ -8,6 +8,7 @@ use sharex_core::files::file_name;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use sharex_ui::tooltip::TooltipExt as _;
+use crate::tool_style::panel;
 use crate::comparison_slider::{ComparisonSlider, SliderImage};
 use crate::state::AppState;
 use gpui::{
@@ -598,10 +599,6 @@ fn icon_text_button(id: &'static str, key: &'static str, label: &'static str, en
         // Measured on the reference: the icon fills 14px and the label is 12px.
         .child(button_icon(key, 14.0, false, enabled, p))
         .child(div().text_size(px(12.0)).child(sharex_ui::rounded_text::rounded_text(label)))
-}
-
-fn panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0))
 }
 
 /// The guide button's pulse: 1.2 s from 40% to full and back.

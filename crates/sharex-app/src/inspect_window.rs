@@ -9,6 +9,7 @@
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
+use crate::tool_style::panel;
 use crate::platform;
 use gpui::component::input::{Textarea, TextareaState};
 use gpui::component::Sizable as _;
@@ -756,10 +757,6 @@ impl InspectWindow {
 }
 
 /// `Border.tool-panel` without its padding: `Background.Panel`, a 1px border and radius 4.
-fn panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0))
-}
-
 /// `TextBlock.section-heading`: 15px.
 fn section_heading(text: String) -> gpui::Div {
     div().text_size(px(15.0)).child(text)

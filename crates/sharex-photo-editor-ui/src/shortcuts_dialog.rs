@@ -255,7 +255,7 @@ impl ShortcutsView {
 impl Render for ShortcutsView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);
-        let accent = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette).accent_border;
+        let accent = crate::controls::accent_border(cx);
         let term = self.filter.read(cx).value().to_string();
         let filter_focused = gpui::Focusable::focus_handle(self.filter.read(cx), cx).is_focused(window);
         // The theme's 22 high `TextBox`, rounded up to whole device pixels (28 at 125%, where the rows were 29 apart

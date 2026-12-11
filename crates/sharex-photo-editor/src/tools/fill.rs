@@ -1,6 +1,5 @@
 //! The Gradient, Paint Bucket and Magic Eraser tools (`Tools/FillTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -9,7 +8,7 @@ use super::{
     EditorCommand, EditorHost, OptionValue, Overlay, OverlayPen, Tool, ToolCursor, ToolId, ToolInput, ToolOption, constrain_45, dotnet_fixed, format_args,
     push_history, require_editable_layer,
 };
-use crate::blend::{self, LayerBlendMode};
+use crate::blend::LayerBlendMode;
 use crate::color;
 use crate::geometry::Point;
 use crate::imaging::{color_math, flood_fill};
@@ -39,31 +38,12 @@ fn gradient_type_name(t: GradientType) -> &'static str {
     })
 }
 
-/// `OptionsBuilder.BlendMode` (paint modes).
-fn blend_mode_option(value: LayerBlendMode) -> ToolOption {
-    let modes = blend::paint_modes();
-    ToolOption::Combo {
-        id: "blend",
-        label: Some(tr(s::EditorCommands_ModeColon).into()),
-        items: modes.iter().map(|m| m.name().to_string()).collect(),
-        selected: modes.iter().position(|&m| m == value).unwrap_or(0),
-        width: 120.0,
-        tooltip: None,
-    }
-}
-
-fn set_blend_mode(target: &mut LayerBlendMode, i: usize) {
-    if let Some(&m) = blend::paint_modes().get(i) {
-        *target = m;
-    }
-}
+use super::brush::{blend_mode_option, set_blend_mode};
 
 /// `OptionsBuilder.Percent`: the value times 100 in single precision, 0 to 100 %.
 fn percent(id: &'static str, label: sharex_l10n::Key, value: f32) -> ToolOption {
     super::brush::percent(id, label, value, None)
 }
-
-use super::brush::check;
 
 /// The Gradient tool (`GradientTool`): drag to fill the layer, the layer mask or the quick mask with a gradient.
 pub struct GradientTool {
@@ -233,9 +213,9 @@ impl Tool for GradientTool {
             ToolOption::Separator,
             blend_mode_option(self.blend_mode),
             percent("opacity", s::EditorCommands_OpacityColon, self.opacity),
-            check("reverse", s::AdjustmentEditor_Reverse, self.reverse),
-            check("dither", s::FillTools_Dither, self.dither),
-            check("transparency", s::FillTools_Transparency, self.transparency),
+            ToolOption::check("reverse", s::AdjustmentEditor_Reverse, self.reverse),
+            ToolOption::check("dither", s::FillTools_Dither, self.dither),
+            ToolOption::check("transparency", s::FillTools_Transparency, self.transparency),
         ]);
         options
     }
@@ -261,12 +241,6 @@ impl Tool for GradientTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Paint Bucket (`PaintBucketTool`): fills the similar colours around a click with the foreground or a pattern.
@@ -349,9 +323,9 @@ impl Tool for PaintBucketTool {
             blend_mode_option(self.blend_mode),
             percent("opacity", s::EditorCommands_OpacityColon, self.opacity),
             ToolOption::number("tolerance", tr(s::Tools_ToleranceColon).into(), 0.0, 255.0, self.tolerance as f64, "0", None),
-            check("antialias", s::Tools_AntiAlias, self.anti_alias),
-            check("contiguous", s::Tools_Contiguous, self.contiguous),
-            check("alllayers", s::EditorCommands_AllLayers, self.all_layers),
+            ToolOption::check("antialias", s::Tools_AntiAlias, self.anti_alias),
+            ToolOption::check("contiguous", s::Tools_Contiguous, self.contiguous),
+            ToolOption::check("alllayers", s::EditorCommands_AllLayers, self.all_layers),
         ]);
         options
     }
@@ -377,12 +351,6 @@ impl Tool for PaintBucketTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Magic Eraser (`MagicEraserTool`): erases the similar colours around a click.
@@ -433,9 +401,9 @@ impl Tool for MagicEraserTool {
     fn options(&self, _host: &dyn EditorHost) -> Vec<ToolOption> {
         vec![
             ToolOption::number("tolerance", tr(s::Tools_ToleranceColon).into(), 0.0, 255.0, self.tolerance as f64, "0", None),
-            check("antialias", s::Tools_AntiAlias, self.anti_alias),
-            check("contiguous", s::Tools_Contiguous, self.contiguous),
-            check("alllayers", s::Tools_SampleAllLayers, self.all_layers),
+            ToolOption::check("antialias", s::Tools_AntiAlias, self.anti_alias),
+            ToolOption::check("contiguous", s::Tools_Contiguous, self.contiguous),
+            ToolOption::check("alllayers", s::Tools_SampleAllLayers, self.all_layers),
             percent("opacity", s::EditorCommands_OpacityColon, self.opacity),
         ]
     }
@@ -451,10 +419,4 @@ impl Tool for MagicEraserTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

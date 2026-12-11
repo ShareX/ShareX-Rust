@@ -7,17 +7,15 @@
 //! here. Text is laid out glyph by glyph at the font's advances as Skia lays it out, with the outlines of the shared
 //! text engine, so only the antialiased glyph edges differ from Skia's rasterizer.
 
-use crate::Applied;
+use crate::{Px, apply_aspect_ratio, color, next_inclusive, round_f32, stop_px, Applied};
 use image::RgbaImage;
 use sharex_core::image_effects::values::font_style;
 use sharex_core::image_effects::{Font, Gradient, GradientMode, PresetEffect};
 use sharex_core::name_parser::{NameParser, NameParserType};
-use sharex_imaging::effects::skia::{self, from_pixmap, to_pixmap, DotNetRandom};
+use sharex_imaging::effects::skia::{self, from_pixmap, solid, to_pixmap, DotNetRandom, Sampler, Sampling, MITCHELL};
 use std::path::{Path as FsPath, PathBuf};
 use std::sync::{Mutex, OnceLock};
 use tiny_skia::{FillRule, LineJoin, Path, PathBuilder, PathSegment, Pixmap, PremultipliedColorU8, Rect, Shader, Stroke, Transform};
-
-type Px = [u8; 4];
 
 pub(crate) fn apply(effect: &PresetEffect, image: RgbaImage) -> Applied {
     let result = match effect.type_name() {
@@ -237,17 +235,6 @@ fn rotate_flip(image: &RgbaImage, rotate_flip: i64) -> RgbaImage {
     }
 }
 
-/// `SkiaImageHelpers.ApplyAspectRatio`: a zero width or height follows the image's aspect ratio.
-fn apply_aspect_ratio(width: i32, height: i32, (iw, ih): (i32, i32)) -> (i32, i32) {
-    if width == 0 {
-        (round_f32(height as f32 / ih as f32 * iw as f32), height)
-    } else if height == 0 {
-        (width, round_f32(width as f32 / iw as f32 * ih as f32))
-    } else {
-        (width, height)
-    }
-}
-
 // ---------------------------------------------------------------------------------------------------------------------
 // Particles
 
@@ -255,14 +242,6 @@ fn apply_aspect_ratio(width: i32, height: i32, (iw, ih): (i32, i32)) -> (i32, i3
 fn random_fast() -> std::sync::MutexGuard<'static, DotNetRandom> {
     static RANDOM: OnceLock<Mutex<DotNetRandom>> = OnceLock::new();
     RANDOM.get_or_init(|| Mutex::new(DotNetRandom::shared())).lock().unwrap_or_else(|e| e.into_inner())
-}
-
-/// `RandomFast.Next(min, max)`: `min` to `max`, both included.
-fn next_inclusive(random: &mut DotNetRandom, min: i32, max: i32) -> i32 {
-    if min >= max {
-        return min;
-    }
-    random.next_range(min, max.saturating_add(1))
 }
 
 /// `DrawParticles.Apply`: images picked at random from a folder's PNG and JPG files, drawn at random places over the
@@ -606,23 +585,6 @@ struct TextFont {
     strikeout: bool,
 }
 
-/// `SKFontMetrics`: `ascent` above the baseline (negative), `descent` below it, `leading` between lines.
-struct Metrics {
-    ascent: f32,
-    descent: f32,
-    leading: f32,
-}
-
-impl Metrics {
-    /// `SKFont.Spacing`: the distance from one baseline to the next.
-    fn spacing(&self) -> f32 {
-        self.descent - self.ascent + self.leading
-    }
-}
-
-/// Arial's ascent + descent and line gap per pixel of size (its `hhea`/`OS/2` values 1854 + 434 and 67 of 2048).
-const ASCENT_PLUS_DESCENT: f32 = (1854.0 + 434.0) / 2048.0;
-const LEADING: f32 = 67.0 / 2048.0;
 /// Arial's underline (`post`) and strikeout (`OS/2`) positions below the baseline and thicknesses, per pixel of size
 /// (`SKFontMetrics.UnderlinePosition`, ...).
 const UNDERLINE_POSITION: f32 = 217.0 / 2048.0;
@@ -644,14 +606,9 @@ impl TextFont {
         }
     }
 
-    /// The font's metrics. The shared text engine gives only where it puts the first baseline, centred in a line of
-    /// `LINE_HEIGHT` x size, which fixes ascent - descent; ascent + descent and the line gap are taken as Arial's
-    /// (exact for the default font, close for most others).
-    fn metrics(&self) -> Metrics {
-        let baseline = skia::text_path("H", &self.family, self.size, self.bold, self.italic).baseline;
-        let difference = 2.0 * baseline - self.size * sharex_render::text::LINE_HEIGHT;
-        let sum = ASCENT_PLUS_DESCENT * self.size;
-        Metrics { ascent: -(sum + difference) / 2.0, descent: (sum - difference) / 2.0, leading: LEADING * self.size }
+    /// The font's metrics ([`skia::engine_metrics`]).
+    fn metrics(&self) -> skia::FontMetrics {
+        skia::engine_metrics(&self.family, self.size, self.bold, self.italic)
     }
 
     /// `SKFont.GetTextPath(line, (0, 0))` and `SKFont.MeasureText(line)`: the glyph outlines with the baseline at
@@ -724,10 +681,9 @@ fn is_visible(g: &Gradient) -> bool {
 fn gradient_paint(g: &Gradient, (x, y, w, h): (i32, i32, i32, i32)) -> tiny_skia::Paint<'static> {
     let mut sorted = g.clone();
     sorted.sort();
-    let px = |c: &sharex_core::image_effects::GradientStop| [c.color.r, c.color.g, c.color.b, c.color.a];
-    match sorted.stops.as_slice() {
+        match sorted.stops.as_slice() {
         [] => return solid([0, 0, 0, 0], true),
-        [one] => return solid(px(one), true),
+        [one] => return solid(stop_px(one), true),
         _ => {}
     }
     let (l, t, r, b) = (x as f32, y as f32, (x + w) as f32, (y + h) as f32);
@@ -737,7 +693,7 @@ fn gradient_paint(g: &Gradient, (x, y, w, h): (i32, i32, i32, i32)) -> tiny_skia
         GradientMode::BackwardDiagonal => ((r, t), (l, b)),
         GradientMode::ForwardDiagonal => ((l, t), (r, b)),
     };
-    let stops = sorted.stops.iter().map(|s| tiny_skia::GradientStop::new(s.location / 100.0, skia::color(px(s)))).collect();
+    let stops = sorted.stops.iter().map(|s| tiny_skia::GradientStop::new(s.location / 100.0, skia::color(stop_px(s)))).collect();
     let shader = tiny_skia::LinearGradient::new(
         tiny_skia::Point::from_xy(start.0, start.1),
         tiny_skia::Point::from_xy(end.0, end.1),
@@ -780,11 +736,6 @@ fn contains(outer: (i32, i32, i32, i32), inner: (i32, i32, i32, i32)) -> bool {
 /// `Rectangle.IntersectsWith`.
 fn intersects(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
     b.0 < a.0 + a.2 && a.0 < b.0 + b.2 && b.1 < a.1 + a.3 && a.1 < b.1 + b.3
-}
-
-/// `Math.Round` of a float, to even.
-fn round_f32(v: f32) -> i32 {
-    (v as f64).round_ties_even() as i32
 }
 
 // ---------------------------------------------------------------------------------------------------------------------
@@ -945,19 +896,6 @@ fn load_image(path: &FsPath) -> Option<RgbaImage> {
 // ---------------------------------------------------------------------------------------------------------------------
 // Canvas operations
 
-/// A straight color property as a pixel.
-fn color(e: &PresetEffect, name: &str) -> Px {
-    let c = e.color(name);
-    [c.r, c.g, c.b, c.a]
-}
-
-/// `SkiaDrawing.Fill(color)`, or a paint of a color with antialiasing off.
-fn solid(c: Px, anti_alias: bool) -> tiny_skia::Paint<'static> {
-    let mut p = skia::paint(c);
-    p.anti_alias = anti_alias;
-    p
-}
-
 /// `SkiaImageHelpers.CreateBitmap`: a transparent bitmap (at least 1 x 1).
 fn empty(w: u32, h: u32) -> Pixmap {
     crate::check_size(w as i64, h as i64);
@@ -1028,103 +966,11 @@ fn draw_bitmap_rect(canvas: &mut Pixmap, bitmap: &Pixmap, (x, y, w, h): (i32, i3
     draw_sampled(canvas, &sampler, rect_i(x, y, w, h), ctm, |px, py| ((px - left) * sx, (py - top) * sy), alpha, Mode::SrcOver);
 }
 
-/// How an image is sampled (`SKSamplingOptions`).
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Sampling {
-    Nearest,
-    /// `SKFilterMode.Linear` without mipmaps.
-    Linear,
-    /// `SKCubicResampler` with its B and C.
-    Cubic { b: f32, c: f32 },
-}
-
-/// `SKCubicResampler.Mitchell` (`SkiaImageHelpers.HighQualitySampling`).
-const MITCHELL: Sampling = Sampling::Cubic { b: 1.0 / 3.0, c: 1.0 / 3.0 };
-
 /// The blend modes the drawings use.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Mode {
     Src,
     SrcOver,
-}
-
-/// The Mitchell-Netravali cubic of `b` and `c` at distance `x`.
-fn cubic_weight(x: f32, b: f32, c: f32) -> f32 {
-    let x = x.abs();
-    if x < 1.0 {
-        ((12.0 - 9.0 * b - 6.0 * c) * x * x * x + (-18.0 + 12.0 * b + 6.0 * c) * x * x + (6.0 - 2.0 * b)) / 6.0
-    } else if x < 2.0 {
-        ((-b - 6.0 * c) * x * x * x + (6.0 * b + 30.0 * c) * x * x + (-12.0 * b - 48.0 * c) * x + (8.0 * b + 24.0 * c)) / 6.0
-    } else {
-        0.0
-    }
-}
-
-/// A premultiplied image to sample, edges clamped or repeated (`SKShaderTileMode.Clamp` / `Repeat`).
-struct Sampler<'a> {
-    px: &'a [PremultipliedColorU8],
-    w: i32,
-    h: i32,
-    repeat: bool,
-    sampling: Sampling,
-}
-
-impl<'a> Sampler<'a> {
-    fn new(image: &'a Pixmap, sampling: Sampling, repeat: bool) -> Self {
-        Self { px: image.pixels(), w: image.width() as i32, h: image.height() as i32, repeat, sampling }
-    }
-
-    #[inline]
-    fn texel(&self, x: i32, y: i32) -> [f32; 4] {
-        let (x, y) = if self.repeat { (x.rem_euclid(self.w), y.rem_euclid(self.h)) } else { (x.clamp(0, self.w - 1), y.clamp(0, self.h - 1)) };
-        let p = self.px[(y * self.w + x) as usize];
-        [p.red() as f32, p.green() as f32, p.blue() as f32, p.alpha() as f32]
-    }
-
-    /// The premultiplied color (0..255) at image point (`u`, `v`), pixel centers at half coordinates.
-    fn sample(&self, u: f32, v: f32) -> [f32; 4] {
-        match self.sampling {
-            // Skia biases nearest sampling down by one 16.16 fixed-point step, so a point exactly on a pixel edge
-            // takes the pixel before it.
-            Sampling::Nearest => self.texel((u - 1.0 / 65536.0).floor() as i32, (v - 1.0 / 65536.0).floor() as i32),
-            Sampling::Linear => {
-                let (cx, cy) = (u - 0.5, v - 0.5);
-                let (x0, y0) = (cx.floor(), cy.floor());
-                let (tx, ty) = (cx - x0, cy - y0);
-                let (x0, y0) = (x0 as i32, y0 as i32);
-                let (a, b, c, d) = (self.texel(x0, y0), self.texel(x0 + 1, y0), self.texel(x0, y0 + 1), self.texel(x0 + 1, y0 + 1));
-                std::array::from_fn(|i| {
-                    let top = a[i] + (b[i] - a[i]) * tx;
-                    let bottom = c[i] + (d[i] - c[i]) * tx;
-                    top + (bottom - top) * ty
-                })
-            }
-            Sampling::Cubic { b, c } => {
-                let (cx, cy) = (u - 0.5, v - 0.5);
-                let (x0, y0) = (cx.floor(), cy.floor());
-                let (tx, ty) = (cx - x0, cy - y0);
-                let (x0, y0) = (x0 as i32, y0 as i32);
-                let wx = [cubic_weight(1.0 + tx, b, c), cubic_weight(tx, b, c), cubic_weight(1.0 - tx, b, c), cubic_weight(2.0 - tx, b, c)];
-                let wy = [cubic_weight(1.0 + ty, b, c), cubic_weight(ty, b, c), cubic_weight(1.0 - ty, b, c), cubic_weight(2.0 - ty, b, c)];
-                let mut out = [0.0f32; 4];
-                for (j, wyj) in wy.iter().enumerate() {
-                    let mut row = [0.0f32; 4];
-                    for (i, wxi) in wx.iter().enumerate() {
-                        let t = self.texel(x0 - 1 + i as i32, y0 - 1 + j as i32);
-                        for k in 0..4 {
-                            row[k] += t[k] * wxi;
-                        }
-                    }
-                    for k in 0..4 {
-                        out[k] += row[k] * wyj;
-                    }
-                }
-                // Skia clamps a cubic's overshoot: alpha into 0..1, colors into 0..alpha.
-                let a = out[3].clamp(0.0, 255.0);
-                [out[0].clamp(0.0, a), out[1].clamp(0.0, a), out[2].clamp(0.0, a), a]
-            }
-        }
-    }
 }
 
 /// Draws an image over `rect` (in local coordinates) under the canvas matrix `ctm`, without antialiasing: each

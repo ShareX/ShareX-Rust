@@ -97,6 +97,7 @@ pub mod start_screen;
 pub mod settings_transfer;
 pub(crate) mod startup;
 mod startup_log;
+mod tool_style;
 #[cfg(test)]
 mod test_support;
 pub mod print;

@@ -13,11 +13,8 @@
 
 use tiny_skia::{LineCap, LineJoin, Point, Stroke};
 
+use crate::scan::geometry::{self, chop_cubic_at, pt};
 use crate::sk_path::{build_unit_arc, Affine, SkPath, Verb, NEARLY_ZERO, ROOT2_OVER2};
-
-fn pt(x: f32, y: f32) -> Point {
-    Point::from_xy(x, y)
-}
 
 fn add(a: Point, b: Point) -> Point {
     pt(a.x + b.x, a.y + b.y)
@@ -101,47 +98,11 @@ fn set_normal_unit_normal2(vec: Point, radius: f32) -> Option<(Point, Point)> {
 
 // --- SkGeometry ---------------------------------------------------------------------------------------------
 
-/// `valid_unit_divide`: `numer / denom` when it lies in (0, 1).
-fn valid_unit_divide(mut numer: f32, mut denom: f32) -> Option<f32> {
-    if numer < 0.0 {
-        numer = -numer;
-        denom = -denom;
-    }
-    if denom == 0.0 || numer == 0.0 || numer >= denom {
-        return None;
-    }
-    let r = numer / denom;
-    if r.is_nan() || r == 0.0 {
-        return None;
-    }
-    Some(r)
-}
-
 /// `SkFindUnitQuadRoots`: the roots of `A t² + B t + C` in (0, 1), sorted, a double root once.
 fn find_unit_quad_roots(a: f32, b: f32, c: f32) -> Vec<f32> {
-    if a == 0.0 {
-        return valid_unit_divide(-c, b).into_iter().collect();
-    }
-    let dr = b as f64 * b as f64 - 4.0 * a as f64 * c as f64;
-    if dr < 0.0 {
-        return Vec::new();
-    }
-    let r = dr.sqrt() as f32;
-    if !r.is_finite() {
-        return Vec::new();
-    }
-    let q = if b < 0.0 { -(b - r) / 2.0 } else { -(b + r) / 2.0 };
-    let mut roots: Vec<f32> = Vec::with_capacity(2);
-    roots.extend(valid_unit_divide(q, a));
-    roots.extend(valid_unit_divide(c, q));
-    if roots.len() == 2 {
-        if roots[0] > roots[1] {
-            roots.swap(0, 1);
-        } else if roots[0] == roots[1] {
-            roots.pop();
-        }
-    }
-    roots
+    let mut roots = [0.0; 2];
+    let n = geometry::find_unit_quad_roots(a, b, c, &mut roots);
+    roots[..n].to_vec()
 }
 
 /// `SkEvalQuadAt(src, t)` (`SkQuadCoeff::eval`).
@@ -262,22 +223,6 @@ fn eval_cubic_at_with_tangent(src: &[Point; 4], t: f32) -> (Point, Point) {
         eval_cubic_derivative(src, t)
     };
     (loc, tangent)
-}
-
-/// `SkChopCubicAt(src, dst, t)`: the two halves at `t` as seven points.
-fn chop_cubic_at(src: &[Point; 4], t: f32) -> [Point; 7] {
-    if t == 1.0 {
-        return [src[0], src[1], src[2], src[3], src[3], src[3], src[3]];
-    }
-    // `unchecked_mix`: `(b - a) * t + a`.
-    let mix = |a: Point, b: Point| pt((b.x - a.x) * t + a.x, (b.y - a.y) * t + a.y);
-    let ab = mix(src[0], src[1]);
-    let bc = mix(src[1], src[2]);
-    let cd = mix(src[2], src[3]);
-    let abc = mix(ab, bc);
-    let bcd = mix(bc, cd);
-    let abcd = mix(abc, bcd);
-    [src[0], ab, abc, abcd, bcd, cd, src[3]]
 }
 
 /// `SkFindCubicInflections`.

@@ -150,7 +150,7 @@ impl PhotoEditorWindow {
                 self.slider_number_row(id, tr(label), label_width, brush.values[i], min, max, &slider, &focus, enabled, window, cx)
             })
             .collect();
-        let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+        let palette = crate::controls::editor_palette(cx);
         let checks: [CheckRow; 3] = [
             ("pe-brush-square", tr(s::BrushesPanel_SquareTip), brush.square, |b, on| b.tip.shape = if on { BrushTipShape::Square } else { BrushTipShape::Round }),
             ("pe-brush-pressure-size", tr(s::BrushesPanel_PressureSize), brush.pressure_size, |b, on| b.tip.pressure_size = on),
@@ -292,7 +292,7 @@ impl PhotoEditorWindow {
         let list = div().id("pe-brush-presets").relative().scaled_border(1.0).border_color(hsla(c::FIELD_BORDER)).bg(hsla(c::DEEP)).child(scroller);
         match focus {
             Some(focus) => {
-                let palette = sharex_theme::photo_editor::palette(&sharex_ui::Theme::get(cx).palette);
+                let palette = crate::controls::editor_palette(cx);
                 let busy = self.tools.busy;
                 list.track_focus(&focus)
                     .child(sharex_ui::focus::adorner_for(&focus, &palette))

@@ -129,13 +129,6 @@ struct MockEmailInteraction {
 }
 
 impl Interaction for MockEmailInteraction {
-    fn input_box(&self, _: &str, default: &str) -> Option<String> {
-        Some(default.to_string())
-    }
-    fn select(&self, values: &[String]) -> Option<String> {
-        values.first().cloned()
-    }
-    fn output_box(&self, _: &str, _: &str) {}
     fn email_dialog(&self, to_email: &str, subject: &str, body: &str) -> Option<EmailPromptResult> {
         self.seen
             .lock()

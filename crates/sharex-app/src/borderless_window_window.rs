@@ -4,6 +4,7 @@
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
+use crate::tool_style::{section_heading, tool_panel};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -311,15 +312,7 @@ impl BorderlessWindow {
 }
 
 /// `Border.tool-panel`.
-fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
-}
-
 /// `TextBlock.section-heading`.
-fn heading(text: &'static str, p: &Palette) -> gpui::Div {
-    div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
-}
-
 /// `TextBlock.row-label` in the 100px column.
 fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().w(px(100.0)).flex_none().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
@@ -342,7 +335,7 @@ impl Render for BorderlessWindow {
         let window_panel = tool_panel(&p)
             .flex()
             .flex_col()
-            .child(heading(tr(t::BorderlessWindowWindow_Window), &p).mb(px(10.0)))
+            .child(section_heading(tr(t::BorderlessWindowWindow_Window), &p).mb(px(10.0)))
             .child(div().flex().items_center().gap(px(10.0)).child(row_label(tr(t::BorderlessWindowWindow_Window_list), &p)).child(self.combo(&p, window, cx)))
             .child(div().mt(px(10.0)).flex().items_center().gap(px(10.0)).child(row_label(tr(t::BorderlessWindowWindow_Window_title), &p)).child(title_box))
             .when(!self.error.is_empty(), |d| {
@@ -353,7 +346,7 @@ impl Render for BorderlessWindow {
             .flex()
             .flex_col()
             .gap(px(10.0))
-            .child(heading(tr(t::BorderlessWindowWindow_Options), &p))
+            .child(section_heading(tr(t::BorderlessWindowWindow_Options), &p))
             .child(self.switch_row("borderless-remember", tr(t::BorderlessWindowWindow_Remember_window_title), s.remember_window_title, |s, v| s.remember_window_title = v, &p, cx))
             .child(self.switch_row("borderless-auto-close", tr(t::BorderlessWindowWindow_Close_after_toggling), s.auto_close_window, |s, v| s.auto_close_window = v, &p, cx))
             .child(self.switch_row("borderless-keep-taskbar", tr(t::BorderlessWindowWindow_Keep_taskbar_visible), s.exclude_taskbar_area, |s, v| s.exclude_taskbar_area = v, &p, cx));

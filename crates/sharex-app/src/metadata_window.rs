@@ -2,6 +2,7 @@
 //! Open..., Copy all and Strip metadata... above the metadata, grouped into cards and filtered by the search box, and
 //! the confirmation that strips the file. Reading and stripping are `sharex_tools::metadata`, run off the UI thread.
 
+use crate::tool_style::{path_text, section_heading, tool_panel};
 use sharex_core::files::file_name;
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
@@ -644,20 +645,8 @@ fn text_block(text: &'static str, cx: &App) -> gpui::Div {
 }
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
-fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
-}
-
 /// `TextBlock.section-heading`: 15px in the text color.
-fn section_heading(text: String, p: &Palette) -> gpui::Div {
-    div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
-}
-
 /// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
-fn path_text(text: String, p: &Palette) -> gpui::Div {
-    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
-}
-
 impl Render for MetadataWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);

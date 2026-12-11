@@ -283,6 +283,21 @@ impl RecordingOptions {
     }
 }
 
+/// `v` rounded down to an even number, at least 2: 4:2:0 video encoders need even frame sizes.
+pub(crate) const fn even_size(v: u32) -> u32 {
+    if v < 2 { 2 } else { v & !1 }
+}
+
+/// The folder `path` goes in, when it names one (a bare file name has none).
+pub(crate) fn parent_dir(path: &Path) -> Option<&Path> {
+    path.parent().filter(|parent| !parent.as_os_str().is_empty())
+}
+
+/// Creates the folder `path` goes in, when it names one.
+pub(crate) fn create_parent_dir(path: &Path) -> std::io::Result<()> {
+    parent_dir(path).map_or(Ok(()), std::fs::create_dir_all)
+}
+
 fn has_extension(path: &Path, expected: &str) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
@@ -379,6 +394,26 @@ impl AbortHandle {
     pub fn abort(&self) {
         (self.0)();
     }
+}
+
+/// Raises a recorder's abort flag, then its stop flag, as `request_abort` does: a loop that sees the stop also sees
+/// the abort.
+pub(crate) fn raise_abort(abort: &AtomicBool, stop: &AtomicBool) {
+    abort.store(true, Ordering::Release);
+    stop.store(true, Ordering::Release);
+}
+
+/// An [`AbortHandle`] that raises `abort` and `stop` as [`raise_abort`] does, then runs `then` (waking the backend).
+pub(crate) fn flag_abort_handle(
+    abort: &Arc<AtomicBool>,
+    stop: &Arc<AtomicBool>,
+    then: impl Fn() + Send + Sync + 'static,
+) -> AbortHandle {
+    let (abort, stop) = (Arc::clone(abort), Arc::clone(stop));
+    AbortHandle::new(move || {
+        raise_abort(&abort, &stop);
+        then();
+    })
 }
 
 impl std::fmt::Debug for AbortHandle {
@@ -613,16 +648,11 @@ impl RecorderBackend for FakeRecorder {
     }
 
     fn request_abort(&self) {
-        self.abort_requested.store(true, Ordering::Release);
-        self.stop_requested.store(true, Ordering::Release);
+        crate::raise_abort(&self.abort_requested, &self.stop_requested);
     }
 
     fn abort_handle(&self) -> Option<AbortHandle> {
-        let (abort, stop) = (Arc::clone(&self.abort_requested), Arc::clone(&self.stop_requested));
-        Some(AbortHandle::new(move || {
-            abort.store(true, Ordering::Release);
-            stop.store(true, Ordering::Release);
-        }))
+        Some(flag_abort_handle(&self.abort_requested, &self.stop_requested, || {}))
     }
 
     fn wait(&mut self) -> Result<RecordingResult> {
@@ -654,11 +684,7 @@ impl RecorderBackend for FakeRecorder {
         }
 
         if self.write_output_file {
-            if let Some(parent) = self.options.output_path.parent()
-                && !parent.as_os_str().is_empty()
-            {
-                std::fs::create_dir_all(parent)?;
-            }
+            crate::create_parent_dir(&self.options.output_path)?;
             std::fs::write(&self.options.output_path, b"SHAREX_FAKE_RECORDING")?;
         }
 

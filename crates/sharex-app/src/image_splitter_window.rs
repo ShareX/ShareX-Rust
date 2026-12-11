@@ -3,7 +3,7 @@
 //! its size between them, and Split image below. The splitting itself is `sharex_tools::image_splitter`, run off the UI
 //! thread; when it is done the folder of the first piece opens.
 
-use sharex_ui::border::ScaledBorder;
+use crate::tool_style::{path_text, section_heading, tool_panel};
 use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -317,25 +317,13 @@ impl ImageSplitterWindow {
 
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
-fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
-}
-
 /// `TextBlock.section-heading`: 15px in the text color.
-fn section_heading(text: &'static str, p: &Palette) -> gpui::Div {
-    div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
-}
-
 /// `TextBlock.row-label`: normal weight in the secondary text color.
 fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
 }
 
 /// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
-fn path_text(text: String, p: &Palette) -> gpui::Div {
-    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
-}
-
 impl Render for ImageSplitterWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         sharex_ui::border::set_scale(window);

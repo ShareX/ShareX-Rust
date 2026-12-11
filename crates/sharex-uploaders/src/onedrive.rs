@@ -190,10 +190,7 @@ pub fn get_path_info_at(
         graph_base.trim_end_matches('/')
     );
     let resp = http::request(job, errors, Method::Get, &endpoint, &[bearer], Body::None)?;
-    if !resp.is_success() {
-        return None;
-    }
-    serde_json::from_str(&resp.text).ok()
+    resp.json_if_success()
 }
 
 /// Creates a shareable link against a configurable Graph API base URL, for tests.
@@ -223,12 +220,9 @@ pub fn create_shareable_link_at(
         Method::Post,
         &endpoint,
         &[bearer],
-        Body::Bytes(body, Some("application/json".into())),
+        Body::json(body),
     )?;
-    if !resp.is_success() {
-        return None;
-    }
-    let perm: OneDrivePermission = serde_json::from_str(&resp.text).ok()?;
+    let perm: OneDrivePermission = resp.json_if_success()?;
     perm.link.map(|l| l.web_url).filter(|u| !u.is_empty())
 }
 
@@ -259,12 +253,9 @@ fn create_session(
         Method::Post,
         &endpoint,
         std::slice::from_ref(bearer),
-        Body::Bytes(body, Some("application/json".into())),
+        Body::json(body),
     )?;
-    if !resp.is_success() {
-        return None;
-    }
-    let session: OneDriveUploadSession = serde_json::from_str(&resp.text).ok()?;
+    let session: OneDriveUploadSession = resp.json_if_success()?;
     (!session.upload_url.is_empty()).then_some(session.upload_url)
 }
 
@@ -353,8 +344,7 @@ pub fn upload_with_segment_size_at(
             }
             maybe_resp => {
                 if let Some(r) = maybe_resp {
-                    result.set_response(&r);
-                    result.response_info = Some(r);
+                    result.record_response(r);
                 }
                 if !job.is_cancelled() {
                     let mut ignored = Vec::new();
@@ -365,8 +355,7 @@ pub fn upload_with_segment_size_at(
         }
     };
 
-    result.set_response(&last_resp);
-    result.response_info = Some(last_resp);
+    result.record_response(last_resp);
     if let Ok(upload_info) = serde_json::from_str::<OneDriveFileInfo>(&result.response)
         && !upload_info.id.is_empty()
     {

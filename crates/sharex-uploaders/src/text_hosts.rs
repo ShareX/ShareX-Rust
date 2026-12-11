@@ -570,7 +570,7 @@ pub fn paste_ee_upload_at(job: &Job, config: &UploadersConfig, text: &str, endpo
         Method::Post,
         endpoint,
         &headers,
-        Body::Bytes(payload, Some("application/json".into())),
+        Body::json(payload),
     ) else {
         return result;
     };
@@ -702,15 +702,11 @@ pub fn pastie_upload_at(job: &Job, config: &UploadersConfig, text: &str, endpoin
     if text.is_empty() {
         return result;
     }
-    let body_str = url::query_string(
-        &[
-            ("paste[body]".into(), text.to_string()),
-            ("paste[restricted]".into(), if config.pastie_is_public { "0" } else { "1" }.into()),
-            ("paste[authorization]".into(), "burger".into()),
-        ],
-        false,
-    );
-    let body = Body::Bytes(body_str.into_bytes(), Some("application/x-www-form-urlencoded".into()));
+    let body = Body::form(&[
+        ("paste[body]".into(), text.to_string()),
+        ("paste[restricted]".into(), if config.pastie_is_public { "0" } else { "1" }.into()),
+        ("paste[authorization]".into(), "burger".into()),
+    ]);
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, endpoint, &[], body) else {
         return result;
     };
@@ -813,7 +809,7 @@ pub fn private_bin_upload_at(job: &Job, settings: &PrivateBinSettings, text: &st
         Method::Post,
         base_url,
         &headers,
-        Body::Bytes(payload, Some("application/json".into())),
+        Body::json(payload),
     ) else {
         return result;
     };

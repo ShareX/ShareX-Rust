@@ -8,11 +8,6 @@ use sharex_photo_editor::font::Font;
 use sharex_photo_editor::geometry::Point;
 use sharex_photo_editor::tiny_skia::PathBuilder;
 
-/// Whether this system measures and outlines text as C#'s Skia does (DirectWrite on Windows).
-fn glyph_masks_available() -> bool {
-    cfg!(windows)
-}
-
 /// Outline bounds may differ from C#'s by this much (in px) on another machine's DirectWrite and still count as a match.
 /// The width is always compared bit for bit. Near misses are printed so they stay visible (#1589).
 const BOUNDS_TOLERANCE: f32 = 1.0 / 1024.0;

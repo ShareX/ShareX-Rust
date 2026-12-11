@@ -1,6 +1,5 @@
 //! The Hand, Rotate View and Zoom tools (`Tools/NavigationTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -82,12 +81,6 @@ impl Tool for HandTool {
         view_button(host, id);
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Rotate View tool (`RotateViewTool`): turns the view around its centre, in 15 degree steps with Shift.
@@ -180,12 +173,6 @@ impl Tool for RotateViewTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Zoom tool (`ZoomTool`): a click steps in (out with Alt); a drag zooms smoothly (scrubby zoom) or to the
@@ -301,7 +288,7 @@ impl Tool for ZoomTool {
         let mut options = vec![
             ToolOption::IconButton { id: "in", icon: "photo-editor/zoom-in", tooltip: tr(s::NavigationTools_ZoomInTip).into(), active: false },
             ToolOption::IconButton { id: "out", icon: "photo-editor/zoom-out", tooltip: tr(s::NavigationTools_ZoomOutTip).into(), active: false },
-            ToolOption::Check { id: "scrubby", text: tr(s::NavigationTools_ScrubbyZoom).into(), value: self.scrubby_zoom, tooltip: None },
+            ToolOption::check("scrubby", s::NavigationTools_ScrubbyZoom, self.scrubby_zoom),
         ];
         options.extend(view_buttons());
         options
@@ -321,10 +308,4 @@ impl Tool for ZoomTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

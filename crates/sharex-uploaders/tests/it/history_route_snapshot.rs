@@ -52,13 +52,6 @@ fn serve_once() -> (String, Arc<Mutex<String>>, TcpListener) {
 struct Picker(Option<String>);
 
 impl Interaction for Picker {
-    fn input_box(&self, _: &str, d: &str) -> Option<String> {
-        Some(d.into())
-    }
-    fn select(&self, v: &[String]) -> Option<String> {
-        v.first().cloned()
-    }
-    fn output_box(&self, _: &str, _: &str) {}
     fn pick_instance(&self, _: &InstancePickerPrompt) -> Option<String> {
         self.0.clone()
     }

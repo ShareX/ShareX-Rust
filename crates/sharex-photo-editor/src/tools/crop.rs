@@ -1,6 +1,5 @@
 //! The Crop and Perspective Crop tools (`Tools/CropTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -336,13 +335,13 @@ impl Tool for CropTool {
             ToolOption::number("ratiowidth", tr(s::CropTools_WColon).into(), 0.0, 100000.0, self.ratio_width as f64, "0.##", None).with_width(60.0),
             ToolOption::IconButton { id: "swap", icon: "photo-editor/swap-dimensions", tooltip: tr(s::CropTools_SwapTip).into(), active: false },
             ToolOption::number("ratioheight", tr(s::CropTools_HColon).into(), 0.0, 100000.0, self.ratio_height as f64, "0.##", None).with_width(60.0),
-            ToolOption::Button { id: "clear", text: tr(s::EditorCommands_Clear).into(), tooltip: None },
+            ToolOption::button("clear", tr(s::EditorCommands_Clear)),
             ToolOption::Separator,
-            ToolOption::Check { id: "thirds", text: tr(s::CropTools_RuleOfThirds).into(), value: self.show_thirds, tooltip: None },
-            ToolOption::Check { id: "delete", text: tr(s::CropTools_DeleteCroppedPixels).into(), value: self.delete_cropped_pixels, tooltip: None },
+            ToolOption::check("thirds", s::CropTools_RuleOfThirds, self.show_thirds),
+            ToolOption::check("delete", s::CropTools_DeleteCroppedPixels, self.delete_cropped_pixels),
             ToolOption::Separator,
-            ToolOption::Button { id: "cancel", text: tr(s::DialogBuilder_Cancel).into(), tooltip: None },
-            ToolOption::Button { id: "commit", text: tr(s::Tools_Commit).into(), tooltip: None },
+            ToolOption::button("cancel", tr(s::DialogBuilder_Cancel)),
+            ToolOption::button("commit", tr(s::Tools_Commit)),
         ]
     }
 
@@ -380,12 +379,6 @@ impl Tool for CropTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Perspective Crop tool (`PerspectiveCropTool`): a quad dragged out and shaped from its corners, warped to a
@@ -523,9 +516,9 @@ impl Tool for PerspectiveCropTool {
 
     fn options(&self, _host: &dyn EditorHost) -> Vec<ToolOption> {
         vec![
-            ToolOption::Check { id: "grid", text: tr(s::CropTools_ShowGrid).into(), value: self.show_grid, tooltip: None },
-            ToolOption::Button { id: "cancel", text: tr(s::DialogBuilder_Cancel).into(), tooltip: None },
-            ToolOption::Button { id: "commit", text: tr(s::Tools_Commit).into(), tooltip: None },
+            ToolOption::check("grid", s::CropTools_ShowGrid, self.show_grid),
+            ToolOption::button("cancel", tr(s::DialogBuilder_Cancel)),
+            ToolOption::button("commit", tr(s::Tools_Commit)),
         ]
     }
 
@@ -541,10 +534,4 @@ impl Tool for PerspectiveCropTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

@@ -6,6 +6,7 @@
 
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
+use crate::tool_style::{path_text, section_heading, tool_panel};
 use crate::image_thumbnailer_window::stepped_dimension;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -985,15 +986,7 @@ pub(crate) fn is_nav_modifiers(modifiers: Modifiers) -> bool {
 
 
 /// `Border.tool-panel`: the panel background, a 1px border, radius 4 and padding 12.
-pub(crate) fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
-}
-
 /// `TextBlock.section-heading`: 15px in the text color.
-pub(crate) fn section_heading(text: &'static str, p: &Palette) -> gpui::Div {
-    div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
-}
-
 /// `TextBlock.row-label`: normal weight in the secondary text color.
 pub(crate) fn row_label(text: &'static str, p: &Palette) -> gpui::Div {
     div().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(sharex_ui::line_text::wrapping(text))
@@ -1014,10 +1007,6 @@ pub(crate) fn cut_label(text: &'static str, width: f32, p: &Palette) -> gpui::Di
 }
 
 /// `TextBlock.path-text`: normal weight, the secondary text color, trimmed with an ellipsis.
-pub(crate) fn path_text(text: String, p: &Palette) -> gpui::Div {
-    div().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().font_weight(FontWeight::NORMAL).text_color(hsla(p.text_secondary)).child(text)
-}
-
 /// `ImageComparisonSlider.CreateCheckerBrush`: 12px cells of #EBEBEB and #CDCDCD behind the preview, tiled from the
 /// control's top-left corner (`origin`), not the image's.
 pub(crate) fn paint_checkerboard(bounds: Bounds<Pixels>, origin: gpui::Point<Pixels>, window: &mut Window) {

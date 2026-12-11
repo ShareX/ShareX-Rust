@@ -50,23 +50,6 @@ fn compute_dy(top: i32, y0: FDot6) -> FDot6 {
     left_shift(top, 6) + 32 - y0
 }
 
-fn cheap_distance(dx: FDot6, dy: FDot6) -> FDot6 {
-    let (dx, dy) = (dx.wrapping_abs(), dy.wrapping_abs());
-    if dx > dy { dx + (dy >> 1) } else { dy + (dx >> 1) }
-}
-
-fn diff_to_shift(dx: FDot6, dy: FDot6, shift_aa: i32) -> i32 {
-    let mut dist = cheap_distance(dx, dy);
-    dist = (dist + (1 << 4)) >> (3 + shift_aa);
-    (32 - clz(dist as u32) as i32) >> 1
-}
-
-fn cubic_delta_from_line(a: FDot6, b: FDot6, c: FDot6, d: FDot6) -> FDot6 {
-    let one_third = ((a * 8 - b * 15 + 6 * c + d) * 19) >> 9;
-    let two_third = ((a + 6 * b - c * 15 + d * 8) * 19) >> 9;
-    one_third.wrapping_abs().max(two_third.wrapping_abs())
-}
-
 impl Edge {
     fn set_line(p0: Point, p1: Point, shift: u32) -> Option<Edge> {
         let scale = (1 << (shift + 6)) as f32;

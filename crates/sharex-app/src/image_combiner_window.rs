@@ -7,7 +7,8 @@
 //! writes them back to the shared options object.
 
 use sharex_ui::fonts::TextFont as _;
-use crate::image_resizer_window::{cut_label, drop_hint, is_nav_modifiers, is_select_all_key, section_heading, tool_panel, ImageList};
+use crate::tool_style::{section_heading, tool_panel};
+use crate::image_resizer_window::{cut_label, drop_hint, is_nav_modifiers, is_select_all_key, ImageList};
 use crate::state::AppState;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{

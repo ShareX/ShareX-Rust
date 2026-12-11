@@ -14,22 +14,10 @@ use sharex_photo_editor::{
     SmartObjectContent, SubPath, TextAlignment, TextAntiAlias, TextContent, VectorPath,
 };
 
-use super::{b, dump_document, gradient as dump_gradient, hash, mask_sized, pixmap, rgba, surface};
+use super::{b, dump_document, f, p, r, gradient as dump_gradient, hash, mask_sized, pixmap, rgba, surface};
 
 const W: i32 = 20;
 const H: i32 = 14;
-
-fn f(v: f32) -> String {
-    v.to_string()
-}
-
-fn p(v: Point) -> String {
-    format!("{},{}", f(v.x), f(v.y))
-}
-
-fn r(v: Rect) -> String {
-    format!("{},{},{},{}", f(v.left), f(v.top), f(v.right), f(v.bottom))
-}
 
 fn c(v: Color) -> String {
     v.to_hex(true)

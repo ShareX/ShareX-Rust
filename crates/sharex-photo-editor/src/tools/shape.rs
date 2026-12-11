@@ -1,6 +1,5 @@
 //! The Rectangle, Ellipse, Triangle, Polygon, Line and Custom Shape tools (`Tools/ShapeTools.cs`).
 
-use std::any::Any;
 use std::sync::Mutex;
 
 use sharex_l10n::photo_editor as s;
@@ -605,8 +604,8 @@ impl Tool for ShapeTool {
             }
             ShapeKind::Line => {
                 options.push(ToolOption::number("weight", tr(s::ShapeTools_WeightColon).into(), 0.5, 1000.0, self.line_weight as f64, "0.#", Some("px".into())).with_increment(0.5));
-                options.push(ToolOption::Check { id: "arrowstart", text: tr(s::ShapeTools_StartArrow).into(), value: self.arrow_start, tooltip: None });
-                options.push(ToolOption::Check { id: "arrowend", text: tr(s::ShapeTools_EndArrow).into(), value: self.arrow_end, tooltip: None });
+                options.push(ToolOption::check("arrowstart", s::ShapeTools_StartArrow, self.arrow_start));
+                options.push(ToolOption::check("arrowend", s::ShapeTools_EndArrow, self.arrow_end));
             }
             ShapeKind::Custom => options.push(combo(
                 "custom",
@@ -651,12 +650,6 @@ impl Tool for ShapeTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 #[cfg(test)]

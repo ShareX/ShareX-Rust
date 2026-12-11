@@ -1,6 +1,5 @@
 //! The Lasso, Polygonal Lasso and Magnetic Lasso tools (`Tools/LassoTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -98,12 +97,6 @@ impl Tool for LassoTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Polygonal Lasso (`PolygonalLassoTool`): click the corners; double-click, Enter or a click on the first point
@@ -211,12 +204,6 @@ impl Tool for PolygonalLassoTool {
         self.base.set_common_option(id, &value);
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 fn centre(p: PointI) -> Point {
@@ -409,10 +396,4 @@ impl Tool for MagneticLassoTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

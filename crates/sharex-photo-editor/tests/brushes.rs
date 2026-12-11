@@ -20,10 +20,6 @@ const H: i32 = 48;
 const DOC_W: i32 = 70;
 const DOC_H: i32 = 50;
 
-fn float(token: &str) -> f32 {
-    f32::from_bits(u32::from_str_radix(token.strip_prefix('f').expect("a float"), 16).unwrap())
-}
-
 fn color_of(fields: &[&str]) -> Color {
     let c: Vec<u8> = fields.iter().map(|v| v.parse().unwrap()).collect();
     Color::rgba(c[0], c[1], c[2], c[3])

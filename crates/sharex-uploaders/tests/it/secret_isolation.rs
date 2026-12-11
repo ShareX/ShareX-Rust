@@ -257,13 +257,6 @@ struct Picker {
 }
 
 impl Interaction for Picker {
-    fn input_box(&self, _: &str, d: &str) -> Option<String> {
-        Some(d.into())
-    }
-    fn select(&self, v: &[String]) -> Option<String> {
-        v.first().cloned()
-    }
-    fn output_box(&self, _: &str, _: &str) {}
     fn pick_instance(&self, prompt: &InstancePickerPrompt) -> Option<String> {
         self.calls.fetch_add(1, Ordering::SeqCst);
         self.seen.lock().unwrap().push(prompt.clone());

@@ -107,7 +107,7 @@ fn modified(path: &Path) -> String {
 
 /// `ActionButton`: `Button.primary` (the accent fill) or `Button.secondary` (a 2px outline), pill shaped.
 fn action_button(id: &'static str, text: &'static str, primary: bool, command: &'static str, cx: &mut Context<PhotoEditorWindow>) -> impl IntoElement {
-    let p = sharex_theme::photo_editor::palette(&Theme::get(cx).palette);
+    let p = crate::controls::editor_palette(cx);
     let base = div()
         .id(id)
         .min_h(px(32.0))

@@ -550,19 +550,13 @@ impl RecorderBackend for MacRecorder {
     }
 
     fn request_abort(&self) {
-        self.abort_requested.store(true, Ordering::Release);
-        self.stop_requested.store(true, Ordering::Release);
+        crate::raise_abort(&self.abort_requested, &self.stop_requested);
         self.control.1.notify_all();
     }
 
     fn abort_handle(&self) -> Option<crate::AbortHandle> {
-        let (abort, stop) = (Arc::clone(&self.abort_requested), Arc::clone(&self.stop_requested));
         let control = Arc::clone(&self.control);
-        Some(crate::AbortHandle::new(move || {
-            abort.store(true, Ordering::Release);
-            stop.store(true, Ordering::Release);
-            control.1.notify_all();
-        }))
+        Some(crate::flag_abort_handle(&self.abort_requested, &self.stop_requested, move || control.1.notify_all()))
     }
 
     fn wait(&mut self) -> Result<RecordingResult> {
@@ -679,11 +673,7 @@ fn run_recording_loop(
         recording.store(true, Ordering::Release);
 
         let fps = options.frames_per_second.max(1) as i64;
-        let fixed_duration_ns = if options.duration > Duration::ZERO {
-            options.duration.as_nanos().min(i64::MAX as u128) as i64
-        } else {
-            0
-        };
+        let fixed_duration_ns = crate::clock::duration_ns(options.duration);
 
         let mut next_frame: i64 = 0;
         let mut written_frames: u64 = 0;
@@ -867,7 +857,7 @@ fn run_recording_loop(
 
         Ok(RecordingResult {
             output_path: options.output_path.clone(),
-            duration: Duration::from_nanos(duration_ns.max(0) as u64),
+            duration: crate::clock::ns_duration(duration_ns),
             video_frames: written_frames,
             dropped_video_frames: dropped_frames,
             audio_discontinuities: session.mixer.discontinuities(),
@@ -1187,15 +1177,5 @@ fn drain_audio_until(
     let Some(writer) = writer.as_deref_mut() else {
         return Ok(());
     };
-    let end_frame = ((until_ns.max(0) as i128) * (AudioMixer::SAMPLE_RATE as i128)
-        / (NS_PER_SECOND as i128)) as i64;
-    let block_frames = (block.len() / AudioMixer::CHANNELS) as i64;
-    while *first_frame + block_frames <= end_frame || (partial && *first_frame < end_frame) {
-        let count = block_frames.min(end_frame - *first_frame) as usize;
-        let slice = &mut block[..count * AudioMixer::CHANNELS];
-        mixer.read(*first_frame, slice);
-        writer.write_audio_pcm_i16(slice, *first_frame)?;
-        *first_frame += count as i64;
-    }
-    Ok(())
+    mixer.drain_until(block, first_frame, until_ns, partial, |pcm, at| writer.write_audio_pcm_i16(pcm, at))
 }

@@ -93,8 +93,9 @@ struct Shared {
 
 type State = Arc<Mutex<Shared>>;
 
-fn lock(state: &State) -> std::sync::MutexGuard<'_, Shared> {
-    state.lock().unwrap_or_else(|e| e.into_inner())
+/// Locks `m`, carrying on past a panic in another holder (the state stays usable).
+fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
 fn update(state: &State, f: impl FnOnce(&mut Shared)) {
@@ -201,12 +202,8 @@ struct SlotState {
 
 type Slot = Arc<Mutex<SlotState>>;
 
-fn slot_lock(slot: &Slot) -> std::sync::MutexGuard<'_, SlotState> {
-    slot.lock().unwrap_or_else(|e| e.into_inner())
-}
-
 fn register(slot: &Slot, mut child: Child) {
-    let mut s = slot_lock(slot);
+    let mut s = lock(slot);
     if s.closed {
         let _ = child.kill();
     }
@@ -214,7 +211,7 @@ fn register(slot: &Slot, mut child: Child) {
 }
 
 fn kill(slot: &Slot) {
-    let mut s = slot_lock(slot);
+    let mut s = lock(slot);
     s.closed = true;
     if let Some(child) = s.child.as_mut() {
         let _ = child.kill();
@@ -222,7 +219,7 @@ fn kill(slot: &Slot) {
 }
 
 fn reap(slot: &Slot) {
-    if let Some(mut child) = slot_lock(slot).child.take() {
+    if let Some(mut child) = lock(slot).child.take() {
         let _ = child.kill();
         let _ = child.wait();
     }
@@ -497,11 +494,11 @@ struct Clock {
 
 impl Clock {
     fn now(&self) -> Option<f64> {
-        self.at.lock().unwrap_or_else(|e| e.into_inner()).map(|(at, since)| at + since.elapsed().as_secs_f64())
+        lock(&self.at).map(|(at, since)| at + since.elapsed().as_secs_f64())
     }
 
     fn run_from(&self, at: f64) {
-        *self.at.lock().unwrap_or_else(|e| e.into_inner()) = Some((at, Instant::now()));
+        *lock(&self.at) = Some((at, Instant::now()));
     }
 
     fn latency(&self) -> f64 {
@@ -514,7 +511,7 @@ impl Clock {
 
     /// Follows the sound: moves only when it drifted more than a few milliseconds, so pictures don't jitter.
     fn follow(&self, at: f64) {
-        let mut c = self.at.lock().unwrap_or_else(|e| e.into_inner());
+        let mut c = lock(&self.at);
         let drift = c.map_or(f64::INFINITY, |(a, s)| (a + s.elapsed().as_secs_f64() - at).abs());
         if drift > 0.015 {
             *c = Some((at, Instant::now()));
@@ -621,7 +618,7 @@ impl Session {
                 }));
                 pictured.store(true, Ordering::Relaxed);
                 if !stop.load(Ordering::Relaxed) {
-                    *end.lock().unwrap_or_else(|e| e.into_inner()) = Some(result.map(|_| last).map_err(|e| format!("{e:#}")));
+                    *lock(&end) = Some(result.map(|_| last).map_err(|e| format!("{e:#}")));
                 }
             })
         };
@@ -638,7 +635,7 @@ impl Session {
     /// FFmpeg's error.
     /// A stalled sound output can't hold the end past the video's length: the clock runs on without it.
     fn finished(&mut self, fps: f64, duration: f64) -> Option<Result<(), String>> {
-        let end = self.video_end.lock().unwrap_or_else(|e| e.into_inner()).clone()?;
+        let end = lock(&self.video_end).clone()?;
         match end {
             Ok(last) => {
                 let now = self.clock.now();
@@ -925,7 +922,7 @@ pub fn thumbnails(path: &Path, ffmpeg: &Path, duration: f64, count: usize, max: 
                     if let Err(e) = decoded {
                         log::debug!("a filmstrip frame at {target:.3}s failed: {e:#}");
                     }
-                    *results[i].lock().unwrap_or_else(|e| e.into_inner()) = found;
+                    *lock(&results[i]) = found;
                 }
             });
         }

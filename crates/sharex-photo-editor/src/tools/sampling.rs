@@ -1,6 +1,5 @@
 //! The Eyedropper and Color Sampler tools (`Tools/SamplingTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -167,7 +166,7 @@ impl Tool for EyedropperTool {
                 width: 130.0,
                 tooltip: None,
             },
-            ToolOption::Check { id: "ring", text: tr(s::SamplingTools_ShowSamplingRing).into(), value: self.show_ring, tooltip: None },
+            ToolOption::check("ring", s::SamplingTools_ShowSamplingRing, self.show_ring),
         ]
     }
 
@@ -180,12 +179,6 @@ impl Tool for EyedropperTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Color Sampler (`ColorSamplerTool`): places up to ten sampler points on pixel centres; drag one to move it,
@@ -295,10 +288,4 @@ impl Tool for ColorSamplerTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }

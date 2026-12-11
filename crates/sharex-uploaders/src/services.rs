@@ -6,7 +6,6 @@ use crate::custom::{CustomUploaderDestinationType, Input, Interaction};
 use crate::http::{self, Body, Job, Method, Multipart};
 use crate::result::UploadResult;
 use crate::url;
-use base64::Engine as _;
 use serde_json::Value;
 use sharex_l10n::{tr, uploaders as s};
 use std::path::Path;
@@ -16,22 +15,9 @@ fn json(text: &str) -> Option<Value> {
     serde_json::from_str(text).ok()
 }
 
-fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
+/// A non-empty string field of a JSON object.
+pub(crate) fn str_at<'a>(v: &'a Value, key: &str) -> Option<&'a str> {
     v.get(key).and_then(Value::as_str).filter(|s| !s.is_empty())
-}
-
-/// Sends a file as `multipart/form-data` (`SendRequestFile`).
-fn send_file(job: &Job, result: &mut UploadResult, url: &str, headers: &[(String, String)], form_name: &str, file_name: &str, data: Arc<[u8]>, args: Vec<(String, String)>) -> bool {
-    let body = Body::Multipart(Multipart::new(args).file(form_name, file_name, data));
-    match http::request(job, &mut result.errors, Method::Post, url, headers, body) {
-        Some(r) => {
-            result.set_response(&r);
-            result.is_success = r.is_success();
-            result.response_info = Some(r);
-            result.is_success
-        }
-        None => false,
-    }
 }
 
 pub fn imgur(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &str) -> UploadResult {
@@ -65,31 +51,9 @@ pub fn uguu(job: &Job, data: Arc<[u8]>, file_name: &str) -> UploadResult {
     result
 }
 
+use crate::crypto::{unix_now_secs, utc_parts};
+use crate::file_hosts::send_file;
 use crate::http::basic_auth_header;
-
-/// Converts Unix seconds since 1970-01-01T00:00:00Z to `(year, month, day, hour, minute, second)` in UTC.
-fn utc_ymdhms(unix_secs: i64) -> (i32, u32, u32, u32, u32, u32) {
-    let days = unix_secs.div_euclid(86_400);
-    let secs_of_day = unix_secs.rem_euclid(86_400) as u32;
-    let z = days + 719_468;
-    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
-    let doe = (z - era * 146_097) as u64;
-    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
-    let y = yoe as i64 + era * 400;
-    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
-    let mp = (5 * doy + 2) / 153;
-    let d = (doy - (153 * mp + 2) / 5 + 1) as u32;
-    let m = (if mp < 10 { mp + 3 } else { mp - 9 }) as u32;
-    let year = (y + if m <= 2 { 1 } else { 0 }) as i32;
-    (year, m, d, secs_of_day / 3600, (secs_of_day % 3600) / 60, secs_of_day % 60)
-}
-
-fn unix_now_secs() -> i64 {
-    std::time::SystemTime::now()
-        .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
-}
 
 /// Uploads to ownCloud / Nextcloud over WebDAV and optionally creates an OCS v1 public share link (`OwnCloud`).
 pub fn owncloud(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &str) -> UploadResult {
@@ -111,9 +75,7 @@ pub fn owncloud(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name:
     let Some(r) = http::request(job, &mut result.errors, Method::Put, &upload_url, &headers, body) else {
         return result;
     };
-    result.set_response(&r);
-    result.is_success = r.is_success();
-    result.response_info = Some(r);
+    result.is_success = result.record_response(r);
     if !result.is_success {
         return result;
     }
@@ -138,7 +100,7 @@ pub fn owncloud(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name:
             result.is_success = false;
             return result;
         };
-        let (year, month, day, _, _, _) = utc_ymdhms(expire_secs);
+        let (year, month, day, ..) = utc_parts(expire_secs);
         args.push(("expireDate".to_string(), format!("{year}-{month}-{day}")));
     }
     let share_url = url::fix_prefix(&url::combine(&config.own_cloud_host, "ocs/v1.php/apps/files_sharing/api/v1/shares?format=json"));
@@ -232,14 +194,13 @@ pub fn seafile(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: 
     if config.seafile_share_days_to_expire > 0 {
         share_args.push(("expire".to_string(), config.seafile_share_days_to_expire.to_string()));
     }
-    let form_body = url::query_string(&share_args, false).into_bytes();
     let Some(sr) = http::request(
         &meta_job,
         &mut result.errors,
         Method::Put,
         &share_endpoint,
         &headers,
-        Body::Bytes(form_body, Some("application/x-www-form-urlencoded".into())),
+        Body::form(&share_args),
     ) else {
         result.is_success = false;
         return result;
@@ -291,7 +252,7 @@ pub fn immich(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &
         result.errors.push(invalid_config(sharex_core::destinations::FILE_DESTINATIONS.describe("Immich")));
         return result;
     }
-    let (y, mo, d, h, mi, sec) = utc_ymdhms(unix_now_secs());
+    let (y, mo, d, h, mi, sec, _) = utc_parts(unix_now_secs());
     let timestamp = format!("{y:04}-{mo:02}-{d:02}T{h:02}:{mi:02}:{sec:02}Z");
     let device_asset_id = format!("ShareX-{:016x}{:016x}", fastrand::u64(..), fastrand::u64(..));
     let args = vec![
@@ -324,7 +285,7 @@ pub fn immich(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name: &
         })
         .to_string();
         let share_job = job.without_progress();
-        if let Some(sr) = http::request(&share_job, &mut result.errors, Method::Post, &share_url, &headers, Body::Bytes(body.into_bytes(), Some("application/json".into()))) {
+        if let Some(sr) = http::request(&share_job, &mut result.errors, Method::Post, &share_url, &headers, Body::json(body)) {
             let key = json(&sr.text).and_then(|v| str_at(&v, "key").or_else(|| str_at(&v, "Key")).map(str::to_string));
             if let Some(key) = key.filter(|k| !k.trim().is_empty()) {
                 result.url = url::combine(&web_url, &format!("share/{key}"));
@@ -555,7 +516,7 @@ pub fn shorten(job: &Job, config: &UploadersConfig, kind: &str, long_url: &str, 
             };
             let body = serde_json::json!({ "target": long_url, "password": k.password, "customurl": null, "reuse": k.reuse, "domain": k.domain });
             let headers = vec![("X-API-KEY".to_string(), k.api_key.clone().unwrap_or_default())];
-            let r = http::request(job, &mut result.errors, Method::Post, &url::combine(&host, "/api/v2/links"), &headers, Body::Bytes(body.to_string().into_bytes(), Some("application/json".into())));
+            let r = http::request(job, &mut result.errors, Method::Post, &url::combine(&host, "/api/v2/links"), &headers, Body::json(body.to_string()));
             if let Some(r) = r.filter(|r| r.is_success()) {
                 result.set_response(&r);
                 if let Some(link) = json(&r.text).as_ref().and_then(|v| str_at(v, "link").map(str::to_string)) {
@@ -568,7 +529,7 @@ pub fn shorten(job: &Job, config: &UploadersConfig, kind: &str, long_url: &str, 
             let headers: Vec<(String, String)> =
                 if config.zero_width_shortener_token.is_empty() { Vec::new() } else { vec![("Authorization".into(), format!("Bearer {}", config.zero_width_shortener_token))] };
             let body = serde_json::json!({ "url": long_url }).to_string();
-            if let Some(r) = http::request(job, &mut result.errors, Method::Post, &api, &headers, Body::Bytes(body.into_bytes(), Some("application/json".into()))).filter(|r| r.is_success()) {
+            if let Some(r) = http::request(job, &mut result.errors, Method::Post, &api, &headers, Body::json(body)).filter(|r| r.is_success()) {
                 result.set_response(&r);
                 if let Some(v) = json(&r.text) {
                     result.shortened_url = match str_at(&v, "url").or_else(|| str_at(&v, "URL")) {
@@ -612,8 +573,7 @@ pub fn pushbullet_push_link(job: &Job, settings: &PushbulletSettings, api_url: &
         result.errors.push(invalid_config(sharex_core::destinations::URL_SHARING_SERVICES.describe("Pushbullet")));
         return result;
     }
-    let token = base64::engine::general_purpose::STANDARD.encode(format!("{}:", settings.user_api_key));
-    let headers = vec![("Authorization".to_string(), format!("Basic {token}"))];
+    let headers = vec![basic_auth_header(&settings.user_api_key, "")];
     let args = vec![
         ("device_iden".to_string(), device_key.to_string()),
         ("type".to_string(), "link".to_string()),
@@ -622,9 +582,7 @@ pub fn pushbullet_push_link(job: &Job, settings: &PushbulletSettings, api_url: &
         ("body".to_string(), target_url.to_string()),
     ];
     if let Some(r) = http::request(job, &mut result.errors, Method::Post, api_url, &headers, Body::Multipart(Multipart::new(args))) {
-        result.set_response(&r);
-        result.is_success = r.is_success();
-        result.response_info = Some(r);
+        result.is_success = result.record_response(r);
     }
     result
 }

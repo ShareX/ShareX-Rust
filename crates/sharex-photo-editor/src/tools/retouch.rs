@@ -1,6 +1,5 @@
 //! The Patch, Content-Aware Move and Red Eye tools (`Tools/RetouchTools.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -232,7 +231,7 @@ impl Tool for PatchTool {
                 width: 110.0,
                 tooltip: None,
             },
-            ToolOption::Check { id: "transparent", text: tr(s::NewDocumentDialog_Transparent).into(), value: self.transparent, tooltip: None },
+            ToolOption::check("transparent", s::NewDocumentDialog_Transparent, self.transparent),
         ]
     }
     fn set_option(&mut self, _host: &mut dyn EditorHost, id: &str, value: OptionValue) {
@@ -241,12 +240,6 @@ impl Tool for PatchTool {
             ("transparent", OptionValue::Bool(v)) => self.transparent = v,
             _ => {}
         }
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
     }
 }
 
@@ -370,12 +363,6 @@ impl Tool for ContentAwareMoveTool {
             _ => {}
         }
     }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
 
 /// The Red Eye tool (`RedEyeTool`): drag over an eye, or click it to find the red around the click.
@@ -482,11 +469,5 @@ impl Tool for RedEyeTool {
             ("darken", OptionValue::Number(v)) => self.darken = v as f32,
             _ => {}
         }
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
     }
 }

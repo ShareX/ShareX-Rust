@@ -211,9 +211,7 @@ pub fn vgyme_at(
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, endpoint, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.set_response(&resp);
-    let http_ok = resp.is_success();
-    result.response_info = Some(resp);
+    let http_ok = result.record_response(resp);
     if !http_ok {
         return result;
     }
@@ -374,9 +372,7 @@ pub fn imageshack_at(
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, &endpoint, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.set_response(&resp);
-    let http_ok = resp.is_success();
-    result.response_info = Some(resp);
+    let http_ok = result.record_response(resp);
     if !http_ok {
         return result;
     }
@@ -517,10 +513,7 @@ pub fn flickr_photos_get_sizes_at(
         }
     };
     let resp = http::request(job, errors, Method::Get, &signed.url, &[], Body::None)?;
-    if !resp.is_success() {
-        return None;
-    }
-    serde_json::from_str::<FlickrPhotosGetSizesResponse>(&resp.text).ok()
+    resp.json_if_success::<FlickrPhotosGetSizesResponse>()
 }
 
 fn parse_flickr_upload_xml(xml: &str, errors: &mut Vec<String>) -> Option<String> {
@@ -597,9 +590,7 @@ pub fn flickr_at(
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, upload_url, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.set_response(&resp);
-    let http_ok = resp.is_success();
-    result.response_info = Some(resp);
+    let http_ok = result.record_response(resp);
     if !http_ok {
         return result;
     }
@@ -780,9 +771,7 @@ pub fn photobucket_at(
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, &target_url, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.set_response(&resp);
-    let http_ok = resp.is_success();
-    result.response_info = Some(resp);
+    let http_ok = result.record_response(resp);
     if !http_ok {
         return result;
     }

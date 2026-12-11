@@ -29,6 +29,11 @@ const NS_PER_MS: i64 = 1_000_000;
 const FIRST_FRAME_TIMEOUT_NS: i64 = 10 * NS_PER_SECOND;
 const CAMERA_STALL_TIMEOUT_NS: i64 = 10 * NS_PER_SECOND;
 
+/// The timeline time of frame `frame` at `fps` frames per second, in nanoseconds.
+fn frame_ns(frame: i64, fps: u32) -> i64 {
+    (frame as i128 * NS_PER_SECOND as i128 / fps as i128) as i64
+}
+
 struct WinEvent(HANDLE);
 unsafe impl Send for WinEvent {}
 unsafe impl Sync for WinEvent {}
@@ -348,9 +353,7 @@ fn run_worker(
         };
 
         let (targets, width, height) = get_capture_targets(&options)?;
-        if let Some(parent) = options.output_path.parent()
-            && !parent.as_os_str().is_empty()
-        {
+        if let Some(parent) = crate::parent_dir(&options.output_path) {
             std::fs::create_dir_all(parent)
                 .with_context(|| format!("creating output directory {}", parent.display()))?;
         }
@@ -511,11 +514,7 @@ fn run_worker(
         let timer = FrameTimer::new()?;
         let wait_handles = [shared.stop.raw(), shared.changed.raw(), timer.raw()];
         let mut duration_ns: i64 = 0;
-        let fixed_duration_ns = if options.duration > Duration::ZERO {
-            options.duration.as_nanos().min(i64::MAX as u128) as i64
-        } else {
-            0
-        };
+        let fixed_duration_ns = crate::clock::duration_ns(options.duration);
         let mut current_region = match options.target {
             RecordingTarget::Region(r) => Some(r),
             RecordingTarget::Window(_) => None,
@@ -600,7 +599,7 @@ fn run_worker(
             if fixed_duration_ns > 0 && elapsed_ns >= fixed_duration_ns {
                 break;
             }
-            let frame_time_ns = (next_frame as i128 * NS_PER_SECOND as i128 / fps as i128) as i64;
+            let frame_time_ns = frame_ns(next_frame, fps);
             if elapsed_ns >= frame_time_ns {
                 let due_frame = (elapsed_ns as i128 * fps as i128 / NS_PER_SECOND as i128) as i64;
                 if written > 0 && due_frame > next_frame {
@@ -612,9 +611,8 @@ fn run_worker(
                 if capture.has_ended() {
                     break;
                 }
-                let ts_ns = (next_frame as i128 * NS_PER_SECOND as i128 / fps as i128) as i64;
-                let end_ns =
-                    ((next_frame + 1) as i128 * NS_PER_SECOND as i128 / fps as i128) as i64;
+                let ts_ns = frame_ns(next_frame, fps);
+                let end_ns = frame_ns(next_frame + 1, fps);
 
                 let rented_slot = textures.as_ref().and_then(|pool| pool.try_rent());
                 if textures.is_none() || rented_slot.is_some() {
@@ -706,8 +704,7 @@ fn run_worker(
                 false,
             )?;
 
-            let next_target_ns =
-                (next_frame as i128 * NS_PER_SECOND as i128 / fps as i128) as i64;
+            let next_target_ns = frame_ns(next_frame, fps);
             let remaining_ns = next_target_ns - shared.clock.elapsed_ns();
             timer.arm_ns(remaining_ns);
             if unsafe { WaitForMultipleObjects(&wait_handles, false, u32::MAX) } == WAIT_OBJECT_0 {
@@ -765,7 +762,7 @@ fn run_worker(
 
         Ok(RecordingResult {
             output_path: options.output_path.clone(),
-            duration: Duration::from_nanos(duration_ns.max(0) as u64),
+            duration: crate::clock::ns_duration(duration_ns),
             video_frames: written,
             dropped_video_frames: dropped,
             audio_discontinuities: mixer.discontinuities(),
@@ -817,15 +814,5 @@ fn write_audio_until(
     let Some(writer) = writer else {
         return Ok(());
     };
-    let end_frame = ((until_ns.max(0) as i128) * (AudioMixer::SAMPLE_RATE as i128)
-        / (NS_PER_SECOND as i128)) as i64;
-    let block_frames = (block.len() / 2) as i64;
-    while *first_frame + block_frames <= end_frame || (partial && *first_frame < end_frame) {
-        let count = block_frames.min(end_frame - *first_frame) as usize;
-        let out = &mut block[..count * 2];
-        mixer.read(*first_frame, out);
-        writer.write_audio(out, *first_frame)?;
-        *first_frame += count as i64;
-    }
-    Ok(())
+    mixer.drain_until(block, first_frame, until_ns, partial, |pcm, at| writer.write_audio(pcm, at))
 }

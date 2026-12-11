@@ -3,7 +3,7 @@
 //! (`ToolsIntegration.ShowHashCheckerWindow`); a file passed in is checked as soon as it opens. The hashing is
 //! `sharex_tools::hash_checker`, run off the UI thread.
 
-use sharex_ui::border::ScaledBorder;
+use crate::tool_style::{section_heading, tool_panel};
 use sharex_ui::fonts::TextFont as _;
 use gpui::component::input::{Input, InputEvent, InputState};
 use gpui::{
@@ -360,15 +360,7 @@ fn text_box(state: &Entity<InputState>, name: &'static str, placeholder: &'stati
 }
 
 /// `TextBlock.section-heading`.
-fn heading(text: &'static str, p: &Palette) -> gpui::Div {
-    div().text_size(px(15.0)).text_color(hsla(p.text)).child(text)
-}
-
 /// `Border.tool-panel`.
-fn tool_panel(p: &Palette) -> gpui::Div {
-    div().bg(hsla(p.background_panel)).scaled_border(1.0).border_color(hsla(p.border)).rounded(px(4.0)).p(px(12.0))
-}
-
 impl Drop for HashCheckerWindow {
     /// `Closed += Dispose`: closing the window cancels a hash that is still running, which otherwise reads both files
     /// to the end on its own thread.
@@ -399,7 +391,7 @@ impl Render for HashCheckerWindow {
             .flex()
             .flex_col()
             .child(
-                div().flex().items_center().child(div().flex_1().child(heading(tr(t::HashCheckerWindow_Files), &p))).child(form::check_box(
+                div().flex().items_center().child(div().flex_1().child(section_heading(tr(t::HashCheckerWindow_Files), &p))).child(form::check_box(
                     "compare-two-files",
                     tr(t::HashCheckerWindow_Compare_two_files),
                     self.compare,
@@ -487,7 +479,7 @@ impl Render for HashCheckerWindow {
         // pixel spacing put the first row on a half pixel, which Avalonia rounds to even, a pixel lower than GPUI's
         // flex gap puts it (#1123: the window was 467 high where the reference is 468).
         let rows = vec![
-            heading(tr(t::HashCheckerWindow_Results), &p).into_any_element(),
+            section_heading(tr(t::HashCheckerWindow_Results), &p).into_any_element(),
             div()
                 .flex()
                 .items_center()

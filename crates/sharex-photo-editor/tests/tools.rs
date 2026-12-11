@@ -4,7 +4,6 @@
 
 mod common;
 
-use std::any::Any;
 use std::collections::HashMap;
 use std::fmt::Write;
 
@@ -897,12 +896,6 @@ impl Tool for StubTool {
     }
     fn name(&self) -> &'static str {
         self.name
-    }
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
     }
 }
 

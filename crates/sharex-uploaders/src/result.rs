@@ -63,6 +63,15 @@ impl UploadResult {
         self.response = if response.is_success() { response.text.clone() } else { String::new() };
     }
 
+    /// Keeps `response` as the result's response text ([`Self::set_response`]) and response info, and returns whether
+    /// its status was a success.
+    pub fn record_response(&mut self, response: ResponseInfo) -> bool {
+        self.set_response(&response);
+        let ok = response.is_success();
+        self.response_info = Some(response);
+        ok
+    }
+
     pub fn errors_text(&self) -> String {
         self.errors.join("\n\n")
     }

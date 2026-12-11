@@ -766,7 +766,7 @@ impl MegaClient {
                 Method::Post,
                 &req_url,
                 &headers,
-                Body::Bytes(payload.clone(), Some("application/json".into())),
+                Body::json(payload.clone()),
             )
             .map_err(|e| format!("MEGA API request failed: {e}"))?;
 

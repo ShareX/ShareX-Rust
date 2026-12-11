@@ -46,14 +46,13 @@ pub fn bitly_exchange_code_at(
         ("code".to_string(), code.to_string()),
         ("redirect_uri".to_string(), redirect_uri.to_string()),
     ];
-    let body = url::query_string(&args, false).into_bytes();
     let Some(resp) = http::request(
         job,
         errors,
         Method::Post,
         token_url,
         &[],
-        Body::Bytes(body, Some("application/x-www-form-urlencoded".into())),
+        Body::form(&args),
     ) else {
         return false;
     };
@@ -118,7 +117,7 @@ pub fn bitly_shorten_at(
         Method::Post,
         &endpoint,
         &[bearer],
-        Body::Bytes(body, Some("application/json".into())),
+        Body::json(body),
     ) {
         result.set_response(&resp);
         if resp.is_success()
@@ -192,7 +191,7 @@ pub fn firebase_shorten_at(job: &Job, config: &UploadersConfig, long_url: &str, 
         Method::Post,
         &req_url,
         &[],
-        Body::Bytes(body, Some("application/json".into())),
+        Body::json(body),
     ) {
         result.set_response(&resp);
         if resp.is_success()

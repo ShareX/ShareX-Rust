@@ -46,10 +46,17 @@ pub struct InstancePickerPrompt {
 }
 
 /// Asks the user something while uploading or parsing (`{inputbox}`, `{select}`, `{outputbox}`, `EmailWindow`).
+/// Without a UI, input boxes return their default text, selections the first value, and output boxes show nothing.
 pub trait Interaction: Send + Sync {
-    fn input_box(&self, title: &str, default: &str) -> Option<String>;
-    fn select(&self, values: &[String]) -> Option<String>;
-    fn output_box(&self, title: &str, text: &str);
+    fn input_box(&self, _title: &str, default: &str) -> Option<String> {
+        Some(default.to_string())
+    }
+
+    fn select(&self, values: &[String]) -> Option<String> {
+        values.first().cloned()
+    }
+
+    fn output_box(&self, _title: &str, _text: &str) {}
 
     /// Opens the Send email prompt (`EmailWindow`) pre-filled with `(to_email, subject, body)`.
     /// Returns `None` when cancelled or when no UI is available.
@@ -74,17 +81,7 @@ pub trait Interaction: Send + Sync {
 /// No user interaction: input boxes return their default text and selections the first value.
 pub struct NoInteraction;
 
-impl Interaction for NoInteraction {
-    fn input_box(&self, _: &str, default: &str) -> Option<String> {
-        Some(default.to_string())
-    }
-
-    fn select(&self, values: &[String]) -> Option<String> {
-        values.first().cloned()
-    }
-
-    fn output_box(&self, _: &str, _: &str) {}
-}
+impl Interaction for NoInteraction {}
 
 #[derive(Clone)]
 pub struct Parser {

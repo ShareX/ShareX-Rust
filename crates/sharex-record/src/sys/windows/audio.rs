@@ -420,8 +420,7 @@ fn drain_endpoint(ep: &mut Endpoint, mixer: &AudioMixer) -> Result<()> {
         if discontinuity || ts_error {
             mixer.mark_discontinuity();
         }
-        let packet_dur_ns =
-            ((frames as i128) * 1_000_000_000 / (AudioMixer::SAMPLE_RATE as i128)) as i64;
+        let packet_dur_ns = AudioMixer::frames_to_ns(frames as i64);
         let packet_ns = if !ts_error {
             qpc_hns_to_clock_ns(qpc_pos as i64)
         } else if ep.next_packet_ns != 0 {

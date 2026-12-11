@@ -1,6 +1,5 @@
 //! The Artboard tool (`Tools/ArtboardTool.cs`).
 
-use std::any::Any;
 
 use sharex_l10n::photo_editor as s;
 use sharex_l10n::tr;
@@ -218,7 +217,7 @@ impl Tool for ArtboardTool {
                 tooltip: None,
             },
             ToolOption::ColorButton { id: "background", tooltip: tr(s::ArtboardTool_BackgroundTip).into(), value: self.background_color, allow_none: false, none: false },
-            ToolOption::Button { id: "add", text: tr(s::ArtboardTool_AddNewArtboard).into(), tooltip: None },
+            ToolOption::button("add", tr(s::ArtboardTool_AddNewArtboard)),
         ]
     }
 
@@ -240,10 +239,4 @@ impl Tool for ArtboardTool {
         }
     }
 
-    fn as_any(&self) -> &dyn Any {
-        self
-    }
-    fn as_any_mut(&mut self) -> &mut dyn Any {
-        self
-    }
 }
