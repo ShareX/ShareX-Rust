@@ -37,6 +37,7 @@ pub mod size_to_content;
 pub mod slider;
 pub mod tool_grid;
 pub mod hairline;
+mod element;
 pub mod layout_round;
 pub mod line_text;
 pub mod icon;

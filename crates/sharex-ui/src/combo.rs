@@ -574,7 +574,7 @@ impl gpui::Element for OverBars {
 
     fn request_layout(&mut self, _: Option<&gpui::GlobalElementId>, _: Option<&gpui::InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
         // As large as the item, and nothing drawn in its place.
-        let style = gpui::Style { position: gpui::Position::Absolute, inset: gpui::Edges::all(gpui::Length::Definite(px(0.0).into())), ..gpui::Style::default() };
+        let style = crate::element::cover_style();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -698,7 +698,7 @@ impl gpui::Element for DropDown {
             .into_any_element();
         let child_id = child.request_layout(window, cx);
         self.child = Some(child);
-        let style = gpui::Style { position: gpui::Position::Absolute, inset: gpui::Edges::all(gpui::Length::Definite(px(0.0).into())), ..gpui::Style::default() };
+        let style = crate::element::cover_style();
         (window.request_layout(style, [child_id], cx), child_id)
     }
 

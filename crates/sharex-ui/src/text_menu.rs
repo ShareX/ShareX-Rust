@@ -64,7 +64,7 @@ use gpui::{
     point, px, size, AnyElement, App, AppContext as _, AvailableSpace, Bounds, DispatchPhase, Element, ElementId, Entity,
     FocusHandle, Focusable as _, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement,
     IntoElement, KeyUpEvent, LayoutId, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement as _,
-    Pixels, PlatformInput, Point, RenderOnce, SharedString, Size, Style, Styled, Window,
+    Pixels, PlatformInput, Point, RenderOnce, SharedString, Size, Styled, Window,
 };
 use std::cell::{Cell, RefCell};
 use std::ops::Range;
@@ -544,7 +544,7 @@ impl Element for FrameTarget {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let style = Style { position: gpui::Position::Absolute, inset: gpui::Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
+        let style = crate::element::cover_style();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -1078,7 +1078,7 @@ impl Element for PlacedMenu {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (gpui::LayoutId, ()) {
-        (window.request_layout(gpui::Style { position: gpui::Position::Absolute, ..gpui::Style::default() }, [], cx), ())
+        (window.request_layout(crate::element::absolute_style(), [], cx), ())
     }
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, _: Bounds<Pixels>, _: &mut (), window: &mut Window, cx: &mut App) {

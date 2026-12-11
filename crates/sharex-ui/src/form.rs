@@ -7,7 +7,7 @@ use crate::{accent_gradient, content_text, hsla, icon, Theme};
 use gpui::{
     div, prelude::FluentBuilder, px, AnyElement, App, BorderStyle, Bounds, Corners, DispatchPhase, Edges, Element, ElementId, FocusHandle,
     FontWeight, GlobalElementId, Hitbox, HitboxBehavior, InspectorElementId, InteractiveElement, IntoElement, LayoutId, MouseButton,
-    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Style, Styled, Window,
+    MouseDownEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, SharedString, StatefulInteractiveElement, Styled, Window,
 };
 use sharex_theme::{Palette, Rgba8};
 use std::cell::Cell;
@@ -672,7 +672,7 @@ impl Element for FocusedBorder {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let style = Style { position: gpui::Position::Absolute, inset: Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
+        let style = crate::element::cover_style();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -777,7 +777,7 @@ impl Element for EditComboFrame {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let style = Style { position: gpui::Position::Absolute, inset: Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
+        let style = crate::element::cover_style();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -1168,7 +1168,7 @@ impl Element for SwitchDeadZones {
     }
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
-        let style = Style { position: gpui::Position::Absolute, inset: Edges::all(gpui::Length::Definite(px(0.0).into())), ..Style::default() };
+        let style = crate::element::cover_style();
         (window.request_layout(style, [], cx), ())
     }
 
@@ -1557,7 +1557,7 @@ impl Element for SwitchKnob {
 
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
         // Over the track, whose parent has no border.
-        let mut style = Style { position: gpui::Position::Absolute, ..Style::default() };
+        let mut style = crate::element::absolute_style();
         style.inset.top = px(0.0).into();
         style.inset.left = px(0.0).into();
         style.size.width = px(SWITCH_PILL.0).into();

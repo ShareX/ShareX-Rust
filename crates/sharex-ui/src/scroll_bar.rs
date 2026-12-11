@@ -28,7 +28,7 @@ use gpui::component::scroll::ScrollbarHandle;
 use gpui::{
     fill, point, px, size, AnyElement, App, AppContext as _, AvailableSpace, Bounds, Context, CursorStyle, DefiniteLength, Element, ElementId,
     Entity, Global, GlobalElementId, Hitbox, HitboxBehavior, Hsla, InspectorElementId, IntoElement, LayoutId, MouseButton,
-    Modifiers, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollDelta, ScrollEvent, Style, Styled, Task,
+    Modifiers, MouseDownEvent, MouseExitEvent, MouseMoveEvent, MouseUpEvent, ParentElement, Pixels, Point, ScrollDelta, ScrollEvent, Styled, Task,
     WeakEntity, Window,
 };
 use sharex_l10n::{ui as a, tr};
@@ -884,7 +884,7 @@ impl Element for ScrollBar {
     fn request_layout(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, window: &mut Window, cx: &mut App) -> (LayoutId, ()) {
         // A zero-size absolute child at the top left: it takes no room in the viewer's content and adds nothing to its
         // extent (left at its static place, it would sit below the last child's bottom margin).
-        let mut style = Style { position: gpui::Position::Absolute, ..Style::default() };
+        let mut style = crate::element::absolute_style();
         let top = self.padding_top.map_or(0.0, |padding| anchor_inset(padding, self.border, window.scale_factor()));
         style.inset.top = px(top).into();
         style.inset.left = px(0.0).into();
