@@ -41,7 +41,7 @@ use std::fs;
 use std::io::{Cursor, Write};
 use std::path::{Path, PathBuf};
 
-use crate::image_resizer::{change_extension, create_parent_folder, unpremultiply};
+use crate::image_resizer::{create_parent_folder, unpremultiply};
 
 mod jpeg;
 
@@ -542,14 +542,7 @@ pub fn build_output_path(
     source_name: &str,
     format: ImageConverterOutputFormat,
 ) -> PathBuf {
-    let name = output_file_name(file_name_template, source_name);
-    // Path.Combine: an empty second part leaves the folder itself.
-    let combined = if name.is_empty() {
-        output_folder.to_path_buf()
-    } else {
-        output_folder.join(name)
-    };
-    change_extension(&combined, format.extension())
+    crate::image_resizer::output_path(output_folder, file_name_template, source_name, format.extension())
 }
 
 /// The output folder rule of `AddFiles`: when the folder is still empty it becomes the folder of the

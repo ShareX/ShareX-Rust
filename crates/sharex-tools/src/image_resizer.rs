@@ -362,6 +362,12 @@ pub fn build_output_path(
     source_name: &str,
     format: ImageResizeOutputFormat,
 ) -> PathBuf {
+    output_path(output_folder, file_name_template, source_name, format.extension())
+}
+
+/// The folder joined with the filled-in template, the extension forced to `extension`: `Path.Combine` followed
+/// by `Path.ChangeExtension`, as the resizer, converter and thumbnailer build their output paths.
+pub(crate) fn output_path(output_folder: &Path, file_name_template: &str, source_name: &str, extension: &str) -> PathBuf {
     let name = output_file_name(file_name_template, source_name);
     // Path.Combine: an empty second part leaves the folder itself.
     let combined = if name.is_empty() {
@@ -369,7 +375,7 @@ pub fn build_output_path(
     } else {
         output_folder.join(name)
     };
-    change_extension(&combined, format.extension())
+    change_extension(&combined, extension)
 }
 
 /// `Path.ChangeExtension`: cut the path at the last dot of its final component, even when that dot is the

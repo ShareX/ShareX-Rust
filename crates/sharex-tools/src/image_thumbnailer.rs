@@ -23,8 +23,8 @@
 //! port's `u32` sizes are the truncated values the legacy loop worked with.
 
 use crate::image_resizer::{
-    MAX_DIMENSION, change_extension, copy_rect, fill_background, is_pixel_copy, load_image,
-    output_file_name, resample, source_stem,
+    MAX_DIMENSION, copy_rect, fill_background, is_pixel_copy, load_image, output_path, resample,
+    source_stem,
 };
 use anyhow::{Context, Result, bail};
 use image::codecs::jpeg::JpegEncoder;
@@ -152,14 +152,7 @@ pub fn build_output_path(
     file_name_template: &str,
     source_name: &str,
 ) -> PathBuf {
-    let name = output_file_name(file_name_template, source_name);
-    // Path.Combine: an empty second part leaves the folder itself.
-    let combined = if name.is_empty() {
-        output_folder.to_path_buf()
-    } else {
-        output_folder.join(name)
-    };
-    change_extension(&combined, "jpg")
+    output_path(output_folder, file_name_template, source_name, "jpg")
 }
 
 /// The pure part of `ImageThumbnailerViewModel.CanGenerate`: at least one image, a size of at least 1 each
@@ -227,7 +220,7 @@ where
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::image_resizer::default_output_folder;
+    use crate::image_resizer::{default_output_folder, output_file_name};
     use image::{ColorType, GenericImageView};
 
     const RED: Rgba<u8> = Rgba([255, 0, 0, 255]);
