@@ -622,6 +622,13 @@ impl LegacySecrets {
         self.cleared.iter().any(|p| p == pointer)
     }
 
+    /// Whether a value of the account at `key` was cleared by the user (a sign-out), so that the merge with the
+    /// file on disk does not take the account back from there (#1817).
+    fn is_cleared_under(&self, key: &str) -> bool {
+        let path = format!("/{key}");
+        self.cleared.iter().any(|p| p == &path || p.starts_with(&format!("{path}/")))
+    }
+
     /// The entry of the value at `pointer`, when the file had one.
     fn entry(&self, pointer: &str) -> Option<&Entry> {
         self.entries.iter().find(|e| e.pointer == pointer)
@@ -877,6 +884,25 @@ pub(crate) fn merge_disk_values(config: &mut UploadersConfig, disk: &Value) -> D
     let mut secrets = config.legacy_secrets.clone();
     // Whether the merge changed anything: the settings in memory are then the ones that are written.
     let mut changed = false;
+    // The accounts another process signed in to: this copy does not have them, so they are taken from the file on
+    // disk. A copy that signed out of an account does not take it back: the sign-out is remembered (#1817).
+    for key in OAUTH2_ACCOUNT_KEYS {
+        let Some(account) = disk.get(*key).filter(|value| value.is_object()) else {
+            continue;
+        };
+        if normalized.get(*key).is_some_and(Value::is_object) {
+            // This copy has the account: what it holds is merged below.
+            continue;
+        }
+        if secrets.is_cleared_under(key) {
+            // The user signed out of the account: it stays signed out.
+            continue;
+        }
+        if let Some(slot) = normalized.get_mut(*key) {
+            *slot = account.clone();
+            changed = true;
+        }
+    }
     for found in &found {
         let pointer = found.pointer.as_str();
         let blob = found.blob.as_str();
@@ -911,12 +937,14 @@ pub(crate) fn merge_disk_values(config: &mut UploadersConfig, disk: &Value) -> D
         }
         match unprotect(blob) {
             Some(text) => {
+                // The value is only taken when it fits in the settings: a value that cannot be placed there is not
+                // adopted, or the secret store entry it names would be deleted as one that was replaced (#1817).
                 if let Some(slot) = normalized.pointer_mut(pointer) {
                     *slot = Value::String(text.clone());
+                    let item = item_digest(&normalized, pointer);
+                    secrets.adopt(pointer, blob, &text, item);
+                    changed = true;
                 }
-                let item = item_digest(&normalized, pointer);
-                secrets.adopt(pointer, blob, &text, item);
-                changed = true;
             }
             None => {
                 // The value on disk cannot be read here: this copy's value is stored again under a new id, so that the

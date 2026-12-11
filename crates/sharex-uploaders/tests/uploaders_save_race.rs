@@ -214,6 +214,30 @@ fn a_value_the_user_cleared_is_not_taken_back_from_the_file() {
 }
 
 #[test]
+fn an_account_another_process_signed_in_to_is_kept_by_a_stale_copy() {
+    let (_paths, path) = folder("new-account");
+    // The command line reads the settings: there is no account yet.
+    let mut command_line = UploadersConfig::load(&path, None);
+    assert!(command_line.box_oauth2_info.is_none(), "the settings hold an account");
+
+    // The app signs in to an account while the command line holds the copy it read.
+    let mut app = config_with_token("app-token");
+    app.save(&path, None).unwrap();
+    let app_id = token_id(&path).expect("the token is kept in the secret store");
+
+    // The command line writes the copy it holds: the account the app signed in to stays.
+    command_line.save(&path, None).unwrap();
+
+    assert_eq!(
+        token_id(&path).expect("the account the app signed in to is gone"),
+        app_id,
+        "the command line wrote an id of its own over the one the app stored"
+    );
+    assert_eq!(token_in_file(&path), "app-token", "the file kept another token");
+    assert!(store_holds(&app_id), "the secret store entry of the new account is gone");
+}
+
+#[test]
 fn a_token_the_user_signed_out_of_is_not_taken_back_from_the_file() {
     let (_paths, path) = folder("signed-out");
     let mut first = config_with_token("first");
