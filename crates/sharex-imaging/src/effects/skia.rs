@@ -631,6 +631,27 @@ pub struct FontMetrics {
     pub leading: f32,
 }
 
+impl FontMetrics {
+    /// `SKFont.Spacing`: the distance from one baseline to the next.
+    pub fn spacing(&self) -> f32 {
+        self.descent - self.ascent + self.leading
+    }
+}
+
+/// Arial's ascent + descent and line gap per pixel of size (its `hhea`/`OS/2` values 1854 + 434 and 67 of 2048).
+const ASCENT_PLUS_DESCENT: f32 = (1854.0 + 434.0) / 2048.0;
+const LEADING: f32 = 67.0 / 2048.0;
+
+/// A font's metrics from the shared text engine. It gives only where it puts the first baseline, centred in a line of
+/// `LINE_HEIGHT` x size, which fixes ascent - descent; ascent + descent and the line gap are taken as Arial's (exact
+/// for the default font, close for most others).
+pub fn engine_metrics(family: &str, size: f32, bold: bool, italic: bool) -> FontMetrics {
+    let baseline = text_path("H", family, size, bold, italic).baseline;
+    let difference = 2.0 * baseline - size * sharex_render::text::LINE_HEIGHT;
+    let sum = ASCENT_PLUS_DESCENT * size;
+    FontMetrics { ascent: -(sum + difference) / 2.0, descent: (sum - difference) / 2.0, leading: LEADING * size }
+}
+
 /// Draws and measures text as Skia does on this system: glyph masks from the system's scaler context (DirectWrite on
 /// Windows), pre-blended and blitted as Skia's raster backend blits them. The Photo editor implements it
 /// (`sharex_photo_editor::effect_text`), which depends on this crate, so the app installs it with

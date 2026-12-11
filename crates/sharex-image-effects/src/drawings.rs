@@ -585,23 +585,6 @@ struct TextFont {
     strikeout: bool,
 }
 
-/// `SKFontMetrics`: `ascent` above the baseline (negative), `descent` below it, `leading` between lines.
-struct Metrics {
-    ascent: f32,
-    descent: f32,
-    leading: f32,
-}
-
-impl Metrics {
-    /// `SKFont.Spacing`: the distance from one baseline to the next.
-    fn spacing(&self) -> f32 {
-        self.descent - self.ascent + self.leading
-    }
-}
-
-/// Arial's ascent + descent and line gap per pixel of size (its `hhea`/`OS/2` values 1854 + 434 and 67 of 2048).
-const ASCENT_PLUS_DESCENT: f32 = (1854.0 + 434.0) / 2048.0;
-const LEADING: f32 = 67.0 / 2048.0;
 /// Arial's underline (`post`) and strikeout (`OS/2`) positions below the baseline and thicknesses, per pixel of size
 /// (`SKFontMetrics.UnderlinePosition`, ...).
 const UNDERLINE_POSITION: f32 = 217.0 / 2048.0;
@@ -623,14 +606,9 @@ impl TextFont {
         }
     }
 
-    /// The font's metrics. The shared text engine gives only where it puts the first baseline, centred in a line of
-    /// `LINE_HEIGHT` x size, which fixes ascent - descent; ascent + descent and the line gap are taken as Arial's
-    /// (exact for the default font, close for most others).
-    fn metrics(&self) -> Metrics {
-        let baseline = skia::text_path("H", &self.family, self.size, self.bold, self.italic).baseline;
-        let difference = 2.0 * baseline - self.size * sharex_render::text::LINE_HEIGHT;
-        let sum = ASCENT_PLUS_DESCENT * self.size;
-        Metrics { ascent: -(sum + difference) / 2.0, descent: (sum - difference) / 2.0, leading: LEADING * self.size }
+    /// The font's metrics ([`skia::engine_metrics`]).
+    fn metrics(&self) -> skia::FontMetrics {
+        skia::engine_metrics(&self.family, self.size, self.bold, self.italic)
     }
 
     /// `SKFont.GetTextPath(line, (0, 0))` and `SKFont.MeasureText(line)`: the glyph outlines with the baseline at
