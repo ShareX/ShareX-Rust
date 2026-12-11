@@ -31,8 +31,8 @@ pub struct ExternalProgram {
 }
 
 /// A string, with null or a value of another type read as empty (Json.NET would fail the whole file; the action is
-/// kept instead).
-fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
+/// kept instead). Watch folders read their strings the same way.
+pub(crate) fn null_as_empty<'de, D: serde::Deserializer<'de>>(d: D) -> Result<String, D::Error> {
     Ok(match Value::deserialize(d)? {
         Value::String(s) => s,
         _ => String::new(),
