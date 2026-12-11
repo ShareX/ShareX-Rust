@@ -25,7 +25,7 @@ use sharex_tools::image_converter::{
     self as converter, BmpBitDepth, ConvertOptions, GifQuality, ImageConverterOutputFormat as Format, JpegSubsampling,
     PngBitDepth, PngFilter,
 };
-use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent, ColorPickerKind};
+use sharex_ui::color_picker::{ColorPicker, ColorPickerEvent};
 
 /// A one-line 13px `TextBlock`'s height: Avalonia rounds its line up to whole device pixels (18 at 100%, 26 device
 /// pixels at 150%, where 18px would be 27).
@@ -33,9 +33,7 @@ fn text_line() -> f32 {
     sharex_ui::form::text_block_line_scaled(13.0)
 }
 
-/// The background color's picker: `ColorPicker` with `IsAlphaEnabled="False" IsAlphaVisible="False"`
-/// (`ImageConverterWindow.axaml:145`).
-const BACKGROUND_PICKER: ColorPickerKind = ColorPickerKind::ColorPickerOpaque;
+use crate::image_resizer_window::BACKGROUND_PICKER;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form, form::combo_list, hsla, icon, slider::Slider, Theme};
@@ -975,11 +973,6 @@ impl Render for ImageConverterWindow {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn background_picker_has_no_alpha_and_no_eyedropper() {
-        assert!(!BACKGROUND_PICKER.has_alpha() && !BACKGROUND_PICKER.has_eyedropper());
-    }
 
     #[test]
     fn each_combo_is_named_after_its_label() {

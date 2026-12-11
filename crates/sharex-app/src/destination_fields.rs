@@ -244,7 +244,7 @@ impl LeafRef<'_> {
     }
 }
 
-fn at_value<'a>(value: &'a Value, path: &[Step]) -> Option<&'a Value> {
+pub(crate) fn at_value<'a>(value: &'a Value, path: &[Step]) -> Option<&'a Value> {
     path.iter().try_fold(value, |v, step| match step {
         Step::Key(key) => v.get(*key),
         Step::Index(index) => v.get(*index),

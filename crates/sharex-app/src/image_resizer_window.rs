@@ -24,7 +24,7 @@ use sharex_ui::text_undo::SetText as _;
 
 /// The background color's picker: Avalonia's `ColorPicker` with `IsAlphaEnabled="False" IsAlphaVisible="False"`
 /// (`ImageResizerWindow.axaml:152`).
-const BACKGROUND_PICKER: ColorPickerKind = ColorPickerKind::ColorPickerOpaque;
+pub(crate) const BACKGROUND_PICKER: ColorPickerKind = ColorPickerKind::ColorPickerOpaque;
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::{dialog, fields, flyout::dismiss_layer, form::combo_list, hsla, icon, slider::Slider, Theme};
