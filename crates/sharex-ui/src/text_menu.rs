@@ -550,7 +550,7 @@ impl Element for FrameTarget {
 
     fn prepaint(&mut self, _: Option<&GlobalElementId>, _: Option<&InspectorElementId>, bounds: Bounds<Pixels>, _: &mut (), window: &mut Window, _: &mut App) -> Self::PrepaintState {
         // An absolute child is laid out inside its parent's border: the border is the text box's too.
-        let border = px(crate::form::laid_out_border(crate::form::TEXT_BOX_BORDER, window.scale_factor()));
+        let border = px(crate::border::width_at(crate::form::TEXT_BOX_BORDER, window.scale_factor()));
         let region = frame_region(bounds, border, px(self.drop_down));
         let hitbox = window.insert_hitbox(region, HitboxBehavior::Normal);
         let link = Rc::new(RefCell::new(None));
