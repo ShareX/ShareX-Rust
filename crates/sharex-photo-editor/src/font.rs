@@ -13,7 +13,7 @@ use std::path::Path as FilePath;
 use std::sync::{Arc, Mutex, OnceLock};
 
 use cosmic_text::fontdb::{self, Database, Family, Query, Source, Stretch, Style, Weight};
-use cosmic_text::ttf_parser::{Face, GlyphId, OutlineBuilder, RawFace, Tag};
+use ttf_parser::{Face, GlyphId, OutlineBuilder, RawFace, Tag};
 use tiny_skia::{Path, PathBuilder, Stroke};
 
 use crate::geometry::Point;

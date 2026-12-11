@@ -16,9 +16,10 @@ pub(crate) const DEFAULT_FAMILY: &str = "Segoe UI";
 type ResolvedFace = (String, Weight, Style, Stretch);
 
 /// The number of lines of `text` laid out in `runs` layout lines. Text ending in a line ending has an empty line after
-/// it, which the buffer leaves out; it counts, as a text box shows it, so the text's box grows when a line is started.
-fn line_count(runs: usize, text: &str) -> usize {
-    runs.max(1) + usize::from(text.ends_with(['\n', '\r']))
+/// it, which the buffer lays out (cosmic-text 0.19); it counts, as a text box shows it, so the text's box grows when a
+/// line is started.
+fn line_count(runs: usize) -> usize {
+    runs.max(1)
 }
 
 pub struct TextEngine {
@@ -155,8 +156,8 @@ impl TextEngine {
                 .weight(if spec.bold { Weight::BOLD } else { Weight::NORMAL })
                 .style(if spec.italic { Style::Italic } else { Style::Normal }),
         };
-        buffer.set_size(&mut self.fonts, max_width.map(|w| w * scale), None);
-        buffer.set_text(&mut self.fonts, spec.text, &attrs, Shaping::Advanced);
+        buffer.set_size(max_width.map(|w| w * scale), None);
+        buffer.set_text(spec.text, &attrs, Shaping::Advanced, None);
         buffer.shape_until_scroll(&mut self.fonts, false);
         buffer
     }
@@ -266,7 +267,7 @@ impl TextEngine {
             width = width.max(run.line_w);
             lines += 1;
         }
-        (width, line_count(lines, spec.text) as f32 * spec.size * LINE_HEIGHT)
+        (width, line_count(lines) as f32 * spec.size * LINE_HEIGHT)
     }
 
     /// The glyph outlines of `spec`, wrapped at `max_width`, lines aligned within `max_width` (or the widest line).
@@ -317,7 +318,7 @@ impl TextEngine {
                 }
             }
         }
-        let height = line_count(runs.len(), spec.text) as f32 * spec.size * LINE_HEIGHT;
+        let height = line_count(runs.len()) as f32 * spec.size * LINE_HEIGHT;
         let baseline = runs.first().map_or(spec.size, |r| r.0);
         TextOutline { path: pb.finish(), width: text_width, height, baseline }
     }
@@ -420,8 +421,6 @@ impl TextEngine {
             starts.push(offset);
             offset += line.text().len() + line.ending().as_str().len();
         }
-        // Text ending in a line ending has an empty line after it, which the buffer leaves out.
-        let ends_with_break = spec.text.ends_with(['\n', '\r']);
         let runs: Vec<(usize, f32, f32, Vec<cosmic_text::LayoutGlyph>)> =
             buffer.layout_runs().map(|r| (r.line_i, r.line_top, r.line_w, r.glyphs.to_vec())).collect();
         let line_height = spec.size * LINE_HEIGHT;
@@ -454,13 +453,13 @@ impl TextEngine {
             }
             lines.push(CaretLine { top: *top, height: line_height, start, end, stops });
         }
-        if lines.is_empty() || ends_with_break {
+        if lines.is_empty() {
             let top = lines.last().map_or(0.0, |l| l.top + l.height);
             let at = offset;
             lines.push(CaretLine { top, height: line_height, start: at, end: at, stops: vec![(at, dx(0.0))] });
         }
         let space = self.measure(&TextSpec { text: " ", ..spec.clone() }).0;
-        let height = line_count(runs.len(), spec.text) as f32 * line_height;
+        let height = line_count(runs.len()) as f32 * line_height;
         CaretLayout { lines, height, space }
     }
 }
@@ -504,10 +503,10 @@ pub fn family_draws_own_name(family: &str) -> bool {
         .db()
         .faces()
         .find(|f| f.families.iter().any(|(n, _)| user_visible(n, crate::sys::HIDES_DOT_FAMILIES) && n.eq_ignore_ascii_case(family)))
-        .map(|f| f.id);
-    let draws = id.and_then(|id| engine.fonts.get_font(id)).is_some_and(|font| {
-        let face = font.rustybuzz();
-        family.chars().filter(|c| !c.is_whitespace()).all(|c| face.glyph_index(c).is_some_and(|g| g.0 != 0))
+        .map(|f| (f.id, f.weight));
+    let draws = id.and_then(|(id, weight)| engine.fonts.get_font(id, weight)).is_some_and(|font| {
+        let charmap = font.as_swash().charmap();
+        family.chars().filter(|c| !c.is_whitespace()).all(|c| charmap.map(c) != 0)
     });
     drop(engine);
     cache.lock().unwrap_or_else(|e| e.into_inner()).insert(family.to_string(), draws);
