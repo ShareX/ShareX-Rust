@@ -38,7 +38,8 @@ Run the release sequence in strict order. Write the changelog section (Step 2, u
    - Ensure the release body contains `**Changelog:** https://getsharex.com/changelog#vX.Y.Z` and the sorted `| File | SHA256 |` checksum table (matching `ShareX/ShareX` `build.yml`).
 7. **Step 7 — Apply release channel policy & publish changelog:**
    - **Channel policy (default):**
-     - `ShareX/ShareX-Rust` → **Pre-release** (`--prerelease --latest=false`)
+     - `ShareX/ShareX-Rust` → **Release / latest** for a stable tag `vX.Y.Z` (`--prerelease=false --latest`), so the people on the Release channel get the update
+     - A tag that names a pre-release (`vX.Y.Z-rc1`, `vX.Y.Z-alpha2`, `vX.Y.Z-beta1`) → **Pre-release** on every repository (`--prerelease --latest=false`)
      - `ShareX/ShareX` → **Release / latest** (`--prerelease=false --latest`)
      - Override with `--set-prerelease` or `--no-prerelease`. Publishes draft releases (`--draft=false`) unless `--keep-draft` is passed, and verifies latest via `gh api repos/<owner>/<repo>/releases/latest`.
    - **Publish changelog:** In `../sharex.github.io`, commits `changelog.md` as `docs(changelog): add ShareX X.Y.Z` and pushes to `origin HEAD` (skip with `--no-changelog-push`).

@@ -1,0 +1,321 @@
+#!/usr/bin/env python3
+"""Tests the release manifest generator of scripts/build-release-manifest.py (#1823).
+
+    python3 -m unittest scripts/test-build-release-manifest.py
+
+The manifest is read by crates/sharex-updater, which refuses a field it does not know and picks an artifact by the
+system the manifest names. These tests hold the generator to that: the fields and their order, the names of the
+systems, the files of an archive, and the archives that are refused.
+"""
+
+import hashlib
+import importlib.util
+import io
+import json
+import shutil
+import subprocess
+import sys
+import tarfile
+import tempfile
+import unittest
+import zipfile
+from pathlib import Path
+
+SCRIPT = Path(__file__).resolve().parent / "build-release-manifest.py"
+
+# The generator is loaded by its path: its name is not a name a module may have.
+_spec = importlib.util.spec_from_file_location("build_release_manifest", SCRIPT)
+generator = importlib.util.module_from_spec(_spec)
+_spec.loader.exec_module(generator)
+
+# The fields of crates/sharex-updater/src/manifest.rs, in its order.
+FIELDS = [
+    "schema",
+    "product",
+    "repo",
+    "key_id",
+    "seq",
+    "version",
+    "channel",
+    "issued_at",
+    "expires_at",
+    "min_updater_version",
+    "artifacts",
+]
+
+# The fields of an artifact, in its order.
+ARTIFACT_FIELDS = ["id", "kind", "os", "arch", "file", "size", "sha256", "files"]
+
+
+def digest_of(data):
+    """The SHA-256 of some bytes."""
+    return hashlib.sha256(data).hexdigest()
+
+
+def write_zip(path, files):
+    """A zip with the given files in it."""
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, data in files.items():
+            archive.writestr(name, data)
+
+
+def write_tar_gz(path, files):
+    """A gzipped tarball with the given files in it."""
+    with tarfile.open(path, "w:gz") as archive:
+        for name, data in files.items():
+            info = tarfile.TarInfo(name)
+            info.size = len(data)
+            archive.addfile(info, io.BytesIO(data))
+
+
+class ManifestTest(unittest.TestCase):
+    """The manifest the generator writes, and the archives it refuses."""
+
+    def setUp(self):
+        self.directory = Path(tempfile.mkdtemp(prefix="sharex-release-manifest-"))
+        self.addCleanup(shutil.rmtree, self.directory, True)
+        self.out = self.directory / "sharex-release.json"
+
+    def build(self, *arguments):
+        """Runs the generator and returns what it wrote."""
+        command = [
+            sys.executable,
+            str(SCRIPT),
+            "--dir",
+            str(self.directory),
+            "--version",
+            "0.3.0",
+            "--seq",
+            "7",
+            "--channel",
+            "stable",
+            "--out",
+            str(self.out),
+            "--issued-at",
+            "2026-12-12T00:00:00Z",
+        ]
+        command.extend(arguments)
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        return json.loads(self.out.read_text(encoding="utf-8"))
+
+    def fail_to_build(self, *arguments):
+        """Runs the generator and returns what it said when it refused."""
+        command = [
+            sys.executable,
+            str(SCRIPT),
+            "--dir",
+            str(self.directory),
+            "--version",
+            "0.3.0",
+            "--seq",
+            "7",
+            "--channel",
+            "stable",
+            "--out",
+            str(self.out),
+        ]
+        command.extend(arguments)
+        result = subprocess.run(command, capture_output=True, text=True)
+        self.assertNotEqual(result.returncode, 0, "the generator was supposed to refuse")
+        return result.stderr
+
+    def a_release(self):
+        """A release directory with one artifact of every kind."""
+        (self.directory / "ShareX-0.3.0-setup-x64.exe").write_bytes(b"an installer")
+        (self.directory / "ShareX-0.3.0-setup-arm64.exe").write_bytes(b"an installer of another system")
+        write_zip(
+            self.directory / "ShareX-0.3.0-portable-x64.zip",
+            {"sharex.exe": b"the app", "Models/model.onnx": b"a model"},
+        )
+        write_zip(
+            self.directory / "ShareX-0.3.0-portable-arm64.zip",
+            {"sharex.exe": b"the app of another system"},
+        )
+        write_tar_gz(
+            self.directory / "ShareX-0.3.0-linux-x64.tar.gz",
+            {"ShareX-0.3.0-linux-x64/app/sharex": b"the app", "ShareX-0.3.0-linux-x64/install.sh": b"#!/bin/sh\n"},
+        )
+        write_tar_gz(
+            self.directory / "ShareX-0.3.0-linux-arm64.tar.gz",
+            {"ShareX-0.3.0-linux-arm64/app/sharex": b"the app of another system"},
+        )
+        (self.directory / "ShareX-0.3.0-linux-x64.AppImage").write_bytes(b"an appimage")
+        (self.directory / "ShareX-0.3.0-linux-arm64.AppImage").write_bytes(b"an appimage of another system")
+        write_zip(
+            self.directory / "ShareX-0.3.0-macos-arm64.zip",
+            {"ShareX.app/Contents/MacOS/sharex": b"the app"},
+        )
+
+    def test_the_manifest_holds_the_fields_of_the_schema_in_its_order(self):
+        self.a_release()
+        manifest = self.build()
+        self.assertEqual(list(manifest.keys()), FIELDS)
+        self.assertEqual(manifest["schema"], 1)
+        self.assertEqual(manifest["product"], "sharex-rust")
+        self.assertEqual(manifest["repo"], "ShareX/ShareX-Rust")
+        self.assertEqual(manifest["key_id"], "sharex-release-2026-01")
+        self.assertEqual(manifest["seq"], 7)
+        self.assertEqual(manifest["version"], "0.3.0")
+        self.assertEqual(manifest["channel"], "stable")
+        self.assertEqual(manifest["issued_at"], "2026-12-12T00:00:00Z")
+
+    def test_an_artifact_holds_the_fields_of_the_schema_in_its_order(self):
+        self.a_release()
+        manifest = self.build()
+        for artifact in manifest["artifacts"]:
+            fields = list(artifact.keys())
+            self.assertEqual(fields, ARTIFACT_FIELDS[: len(fields)])
+            # Only an artifact that holds a payload lists the files of it.
+            self.assertEqual("files" in artifact, artifact["kind"] in ("slot", "macos-app"))
+
+    def test_the_systems_are_named_the_way_rust_names_them(self):
+        self.a_release()
+        manifest = self.build()
+        found = {(artifact["kind"], artifact["os"], artifact["arch"]) for artifact in manifest["artifacts"]}
+        self.assertEqual(
+            found,
+            {
+                ("installer", "windows", "x86_64"),
+                ("installer", "windows", "aarch64"),
+                ("slot", "windows", "x86_64"),
+                ("slot", "windows", "aarch64"),
+                ("slot", "linux", "x86_64"),
+                ("slot", "linux", "aarch64"),
+                ("appimage", "linux", "x86_64"),
+                ("appimage", "linux", "aarch64"),
+                ("macos-app", "macos", "aarch64"),
+            },
+        )
+
+    def test_an_artifact_holds_the_name_and_the_digest_of_its_file(self):
+        self.a_release()
+        manifest = self.build()
+        artifact = next(a for a in manifest["artifacts"] if a["id"] == "windows-x64-setup")
+        data = (self.directory / "ShareX-0.3.0-setup-x64.exe").read_bytes()
+        self.assertEqual(artifact["file"], "ShareX-0.3.0-setup-x64.exe")
+        self.assertEqual(artifact["size"], len(data))
+        self.assertEqual(artifact["sha256"], digest_of(data))
+
+    def test_a_slot_lists_every_file_of_its_archive(self):
+        self.a_release()
+        manifest = self.build()
+        artifact = next(a for a in manifest["artifacts"] if a["id"] == "windows-x64-slot")
+        self.assertEqual(
+            artifact["files"],
+            [
+                {"path": "sharex.exe", "sha256": digest_of(b"the app"), "size": len(b"the app")},
+                {"path": "Models/model.onnx", "sha256": digest_of(b"a model"), "size": len(b"a model")},
+            ],
+        )
+
+    def test_a_tarball_lists_every_file_of_its_archive(self):
+        self.a_release()
+        manifest = self.build()
+        artifact = next(a for a in manifest["artifacts"] if a["id"] == "linux-x64-slot")
+        self.assertEqual(
+            artifact["files"],
+            [
+                {
+                    "path": "ShareX-0.3.0-linux-x64/app/sharex",
+                    "sha256": digest_of(b"the app"),
+                    "size": len(b"the app"),
+                },
+                {
+                    "path": "ShareX-0.3.0-linux-x64/install.sh",
+                    "sha256": digest_of(b"#!/bin/sh\n"),
+                    "size": len(b"#!/bin/sh\n"),
+                },
+            ],
+        )
+
+    def test_an_installer_lists_no_files(self):
+        self.a_release()
+        manifest = self.build()
+        artifact = next(a for a in manifest["artifacts"] if a["id"] == "windows-x64-setup")
+        self.assertEqual(artifact.get("files", []), [])
+
+    def test_the_same_release_gives_the_same_bytes(self):
+        self.a_release()
+        self.build()
+        first = self.out.read_bytes()
+        self.build()
+        self.assertEqual(first, self.out.read_bytes())
+
+    def test_the_bytes_are_utf8_with_unix_endings(self):
+        self.a_release()
+        self.build()
+        raw = self.out.read_bytes()
+        self.assertNotIn(b"\r", raw)
+        self.assertTrue(raw.endswith(b"\n"))
+        raw.decode("utf-8")
+
+    def test_a_manifest_that_never_expires_has_no_expiry(self):
+        self.a_release()
+        manifest = self.build("--expires-days", "0")
+        self.assertNotIn("expires_at", manifest)
+        manifest = self.build()
+        self.assertEqual(manifest["expires_at"], "2027-12-12T00:00:00Z")
+
+    def test_the_minimum_updater_version_is_written_when_it_is_given(self):
+        self.a_release()
+        manifest = self.build("--min-updater-version", "0.2.0")
+        self.assertEqual(manifest["min_updater_version"], "0.2.0")
+        manifest = self.build("--min-updater-version", "")
+        self.assertNotIn("min_updater_version", manifest)
+
+    def test_a_prerelease_is_written_as_one(self):
+        self.a_release()
+        manifest = self.build("--channel", "prerelease")
+        self.assertEqual(manifest["channel"], "prerelease")
+
+    def test_a_link_in_an_archive_refuses_the_manifest(self):
+        with zipfile.ZipFile(self.directory / "ShareX-0.3.0-portable-x64.zip", "w") as archive:
+            info = zipfile.ZipInfo("sharex.exe")
+            info.create_system = 3
+            info.external_attr = 0o120777 << 16
+            archive.writestr(info, "somewhere else")
+        message = self.fail_to_build()
+        self.assertIn("link", message)
+
+    def test_a_link_in_a_tarball_refuses_the_manifest(self):
+        with tarfile.open(self.directory / "ShareX-0.3.0-linux-x64.tar.gz", "w:gz") as archive:
+            info = tarfile.TarInfo("ShareX-0.3.0-linux-x64/app/sharex")
+            info.type = tarfile.SYMTYPE
+            info.linkname = "somewhere else"
+            archive.addfile(info)
+        message = self.fail_to_build()
+        self.assertIn("link", message)
+
+    def test_a_name_that_points_outside_refuses_the_manifest(self):
+        write_zip(self.directory / "ShareX-0.3.0-portable-x64.zip", {"../escape": b"out of the slot"})
+        message = self.fail_to_build()
+        self.assertIn("outside", message)
+
+    def test_a_release_without_an_artifact_refuses_the_manifest(self):
+        message = self.fail_to_build()
+        self.assertIn("no artifact", message)
+
+    def test_a_release_directory_that_is_not_there_refuses_the_manifest(self):
+        message = self.fail_to_build("--dir", str(self.directory / "nowhere"))
+        self.assertIn("does not exist", message)
+
+
+class NameTest(unittest.TestCase):
+    """The name of an entry, as the manifest writes it."""
+
+    def test_a_name_is_cleaned_of_its_dots(self):
+        self.assertEqual(generator.clean_name("./sharex.exe"), "sharex.exe")
+        self.assertEqual(generator.clean_name("Models//model.onnx"), "Models/model.onnx")
+
+    def test_a_name_that_points_outside_is_refused(self):
+        with self.assertRaises(generator.ManifestError):
+            generator.clean_name("../escape")
+
+    def test_a_name_that_is_not_the_same_on_every_system_is_refused(self):
+        with self.assertRaises(generator.ManifestError):
+            generator.clean_name("Models\\model.onnx")
+
+
+if __name__ == "__main__":
+    unittest.main()

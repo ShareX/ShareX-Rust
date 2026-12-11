@@ -449,11 +449,36 @@ ensure_release_body_and_title() {
   echo "Updated release title ('ShareX ${version}') and changelog link on $tag_name."
 }
 
+# The channel policy of a repository: a repository that publishes its stable tags as stable releases says so
+# here, and every other repository publishes them as pre-releases.
 default_prerelease_for_repo() {
   case "$1" in
     ShareX/ShareX) echo 0 ;;
+    ShareX/ShareX-Rust) echo 0 ;;
     *) echo 1 ;;
   esac
+}
+
+# Whether a tag names a pre-release: v1.2.3-rc1, v1.2.3-alpha2 and v1.2.3-beta1 are pre-releases, and v1.2.3 is a
+# stable release. A tag that names a pre-release is a pre-release on every repository, whatever the policy of the
+# repository is.
+tag_is_prerelease() {
+  [[ "$1" =~ ^v[0-9]+\.[0-9]+\.[0-9]+-[0-9A-Za-z.-]+$ ]]
+}
+
+# The channel of a release: what the caller asked for, else the channel the tag names, else the policy of the
+# repository.
+resolve_channel() {
+  local tag_name="$1"
+  if [[ -n "$SET_PRERELEASE" ]]; then
+    echo "$SET_PRERELEASE"
+    return 0
+  fi
+  if tag_is_prerelease "$tag_name"; then
+    echo 1
+    return 0
+  fi
+  echo "$REPO_PRERELEASE"
 }
 
 apply_release_channel() {
@@ -652,9 +677,9 @@ if ! GH_TARGET_REPO="$(resolve_github_repo_prefer_origin "$GH_TARGET_REPO")"; th
   echo "Error: could not resolve GitHub repo from origin. Pass --repo owner/name." >&2
   exit 1
 fi
-if [[ -z "$SET_PRERELEASE" ]]; then
-  SET_PRERELEASE="$(default_prerelease_for_repo "$GH_TARGET_REPO")"
-fi
+# The channel of the release is settled once the tag is known: a tag that names a pre-release is a pre-release,
+# and a stable tag follows the policy of the repository.
+REPO_PRERELEASE="$(default_prerelease_for_repo "$GH_TARGET_REPO")"
 
 CHANGELOG_SKILL="$repo_root/.agents/skills/sharex-changelog/SKILL.md"
 BUMP_SCRIPT="$repo_root/.agents/skills/publish-release/scripts/bump-version-commit-tag.sh"
@@ -663,7 +688,7 @@ BUMP_SCRIPT="$repo_root/.agents/skills/publish-release/scripts/bump-version-comm
 
 echo "GitHub repo target: $GH_TARGET_REPO"
 echo "Release branch    : $TARGET_BRANCH (remote: $PUSH_REMOTE)"
-echo "Release channel   : $([[ "$SET_PRERELEASE" -eq 1 ]] && echo "pre-release" || echo "stable (latest)")"
+echo "Release channel   : $([[ "$REPO_PRERELEASE" -eq 1 ]] && echo "pre-release" || echo "stable (latest)") for a stable tag (a -rc, -alpha or -beta tag is a pre-release)"
 echo "Asset verification: $ASSET_SET"
 
 if ! passthrough_has_flag "--branch"; then
@@ -697,6 +722,9 @@ fi
 require_cmd gh
 new_version="$(read_workspace_version "Cargo.toml")"
 tag_name="v${new_version}"
+
+SET_PRERELEASE="$(resolve_channel "$tag_name")"
+echo "Release channel   : $([[ "$SET_PRERELEASE" -eq 1 ]] && echo "pre-release" || echo "stable (latest)") for $tag_name"
 
 if [[ $MONITOR -eq 1 ]]; then
   echo "Step 4: monitoring workflow '$WORKFLOW_NAME' for tag $tag_name every ${MONITOR_INTERVAL}s..."

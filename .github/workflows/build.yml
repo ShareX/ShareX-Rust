@@ -561,6 +561,12 @@ jobs:
     permissions:
       contents: write
     steps:
+      # The script that writes the manifest of the release is in the repository. The checkout comes first because it
+      # cleans the workspace, and the artifacts are downloaded after it.
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
       - name: Clean output directory
         run: rm -rf Output RELEASE_BODY.md
 
@@ -569,6 +575,34 @@ jobs:
         with:
           path: Output
           merge-multiple: true
+
+      # The manifest of the release: the one file the updater reads before it installs anything. It is written here
+      # and signed by .github/workflows/sign-release.yml, so the signing key never comes near the build.
+      - name: Generate the release manifest
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          version="${{ needs.prepare.outputs.version }}"
+          if [[ "$version" == *-* ]]; then
+            channel="prerelease"
+          else
+            channel="stable"
+          fi
+
+          # The number of the manifest only ever grows, over every channel: every release of the repository takes the
+          # next one. The release of this tag is not counted, so running the workflow again for the same tag gives
+          # the same manifest.
+          others="$(gh api --paginate "repos/${GITHUB_REPOSITORY}/releases?per_page=100" --jq ".[] | select(.tag_name != \"${GITHUB_REF_NAME}\") | .id" | wc -l)"
+          seq=$((others + 1))
+
+          python3 scripts/build-release-manifest.py \
+            --dir Output \
+            --version "$version" \
+            --seq "$seq" \
+            --channel "$channel" \
+            --key-id sharex-release-2026-01 \
+            --min-updater-version 0.1.0 \
+            --out Output/sharex-release.json
 
       - name: Create release body and SHA256 table
         run: |
@@ -595,7 +629,9 @@ jobs:
         run: |
           echo "Dry run complete; GitHub Release creation skipped. Artifacts remain attached to this workflow run." >> "$GITHUB_STEP_SUMMARY"
 
-      - name: Publish GitHub Release (draft pre-release)
+      # The release is a draft: the release skill publishes it and marks it as the latest release, after every
+      # asset is there. A tag with a pre-release in it is a pre-release, a stable tag is a stable release.
+      - name: Publish GitHub Release (draft)
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') && inputs.dry_run != true
         uses: softprops/action-gh-release@v2
         with:
@@ -605,5 +641,5 @@ jobs:
           name: ShareX ${{ needs.prepare.outputs.version }}
           body_path: RELEASE_BODY.md
           draft: true
-          prerelease: true
+          prerelease: ${{ contains(needs.prepare.outputs.version, '-') }}
           files: Output/*
