@@ -250,11 +250,11 @@ const SYNTAX_TEST_SCROLL_MARGIN: f32 = 4.0;
 const SYNTAX_TEST_CLOSE_MIN_WIDTH: f32 = 84.0;
 
 /// The Default uploaders panel (D270): 560 wide; each row a 190 wide label, 10 apart from its combo, whose list is as
-/// wide as the combo (560 less the padding, the label and the gap).
+/// wide as the combo (560 less the card's padding and 1px border, the label and the gap).
 const DEFAULTS_WIDTH: f32 = 560.0;
 const DEFAULTS_LABEL_WIDTH: f32 = 190.0;
 const DEFAULTS_COLUMN_GAP: f32 = 10.0;
-const DEFAULTS_COMBO_WIDTH: f32 = DEFAULTS_WIDTH - 2.0 * 16.0 - DEFAULTS_LABEL_WIDTH - DEFAULTS_COLUMN_GAP;
+const DEFAULTS_COMBO_WIDTH: f32 = DEFAULTS_WIDTH - 2.0 * (16.0 + 1.0) - DEFAULTS_LABEL_WIDTH - DEFAULTS_COLUMN_GAP;
 
 /// The response the syntax test starts with (`OpenSyntaxTest`): the last test's (`LastResult.ResponseInfo`), or an
 /// example JSON response when no test has run or the last one got no response.
@@ -1384,7 +1384,7 @@ impl CustomUploaderSettings {
                             .child(icon(i::STAR, 12.0, p.accent_icon))
                             .child(tr(m::CustomUploaderSettingsWindow_Default)),
                         Some(n) if checked => slot.child(
-                            sharex_ui::a11y::name(compact(SharedString::from(format!("set-default-{}", kind.0)), ButtonContent::TextBlock, true, &p), tr(m::CustomUploaderSettingsWindow_SetAsDefault))
+                            sharex_ui::a11y::name(compact(SharedString::from(format!("set-default-{}", kind.0)), ButtonContent::TextBlock, true, &p), format!("{}: {}", kind_name(kind), tr(m::CustomUploaderSettingsWindow_SetAsDefault)))
                                 .h(px(24.0))
                                 .px(px(8.0))
                                 .text_size(px(12.0))
