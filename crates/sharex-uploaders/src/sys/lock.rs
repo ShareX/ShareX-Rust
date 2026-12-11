@@ -4,12 +4,13 @@
 //! Windows. It is taken on a file of its own next to the file it protects (`UploadersConfig.json.lock`), so that
 //! writing the settings file does not touch the lock.
 //!
-//! The lock of a process is shared by its threads: the first [`FileLock`] takes the lock of the file and the
-//! others wait for it. A lock taken while the thread already holds one is that same lock, so a save that saves
-//! again does not wait for itself.
+//! The lock of a file is shared by the threads of the process: the first [`FileLock`] takes the lock of that
+//! file and the others wait for it. A lock taken while the thread already holds the lock of that same file is that
+//! same lock, so a save that saves again does not wait for itself. The lock of another file is a lock of its own.
 
 use std::fs::{File, OpenOptions};
 use std::io;
+use std::marker::PhantomData;
 use std::path::{Path, PathBuf};
 use std::sync::{Condvar, Mutex};
 
@@ -24,74 +25,134 @@ pub fn lock_path(path: &Path) -> PathBuf {
     }
 }
 
-/// The lock of this process: whether it is held, and the file it is taken on.
-struct ProcessLock {
-    held: bool,
-    file: Option<File>,
-}
-
-static PROCESS: Mutex<ProcessLock> = Mutex::new(ProcessLock { held: false, file: None });
+/// The locks this process holds: the file each one is taken on.
+static PROCESS: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
 static PROCESS_RELEASED: Condvar = Condvar::new();
 
-thread_local! {
-    /// How many locks this thread holds: a lock taken while one is held is that same lock.
-    static HELD: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+/// A lock this thread holds: the lock file as the path it was taken on gives it, and the path it resolves to.
+#[derive(Clone)]
+struct Held {
+    /// The lock file as the path it was taken on gives it.
+    path: PathBuf,
+    /// The path the lock file resolves to: two paths to the same file are one lock.
+    canonical: PathBuf,
 }
+
+impl Held {
+    /// Whether this is the lock of `path`, or of the file `path` resolves to.
+    fn is(&self, path: &Path, canonical: &Path) -> bool {
+        self.path == path || self.canonical == canonical
+    }
+}
+
+thread_local! {
+    /// The locks this thread holds: a lock taken while the thread holds the lock of that same file is that same
+    /// lock, and not one of another file.
+    static HELD: std::cell::RefCell<Vec<Held>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// The lock is given up on the thread that took it, so it must not be sent to another thread. This check is in
+/// the type: the code below does not compile when `FileLock` is `Send`, which would be a mistake to make.
+const _: fn() = || {
+    trait AmbiguousIfSend<A> {
+        fn some_item() {}
+    }
+    struct Invalid;
+    impl<T: ?Sized> AmbiguousIfSend<()> for T {}
+    impl<T: ?Sized + Send> AmbiguousIfSend<Invalid> for T {}
+    let _ = <FileLock as AmbiguousIfSend<_>>::some_item;
+};
 
 /// A lock on a file: the file stays locked until this is dropped.
 pub struct FileLock {
     /// Whether this is the lock of the file itself. A lock taken while the thread holds one is not.
     own: bool,
+    /// The lock file this lock is on.
+    held: Held,
+    /// The lock is given up on the thread that took it: it cannot be sent to another one, where the thread that
+    /// holds the lock is not the one that took it.
+    _not_send: PhantomData<*const ()>,
 }
 
 impl FileLock {
     /// Takes the lock of `path` and waits until it is free.
     pub fn acquire(path: &Path) -> io::Result<Self> {
-        // A lock this thread holds is shared: taking it again would wait for itself.
-        let held = HELD.with(|h| h.get());
-        if held > 0 {
-            HELD.with(|h| h.set(held + 1));
-            return Ok(Self { own: false });
+        let lock_file = lock_path(path);
+        // The folder of the lock file is made first: the path it resolves to is then the same every time.
+        ensure_dir(&lock_file);
+        let canonical = canonical_path(&lock_file);
+        // A lock this thread holds on this file is shared: taking it again would wait for itself. The lock of
+        // another file is a lock of its own.
+        if HELD.with(|state| state.borrow().iter().any(|held| held.is(&lock_file, &canonical))) {
+            let held = Held { path: lock_file, canonical };
+            HELD.with(|state| state.borrow_mut().push(held.clone()));
+            return Ok(Self { own: false, held, _not_send: PhantomData });
         }
         let mut process = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
-        // Another thread of this process holds the lock: wait for it.
-        while process.held {
+        // Another thread of this process holds the lock of this file: wait for it.
+        while process.iter().any(|(held, _)| held == &canonical) {
             process = PROCESS_RELEASED.wait(process).unwrap_or_else(|e| e.into_inner());
         }
-        let file = open(&lock_path(path))?;
+        let file = open(&lock_file)?;
         // The lock of the operating system: another process holds it until it has written the file.
         platform::lock(&file)?;
-        process.held = true;
-        process.file = Some(file);
-        HELD.with(|h| h.set(1));
-        Ok(Self { own: true })
+        process.push((canonical.clone(), file));
+        let held = Held { path: lock_file, canonical };
+        HELD.with(|state| state.borrow_mut().push(held.clone()));
+        Ok(Self { own: true, held, _not_send: PhantomData })
     }
 }
 
 impl Drop for FileLock {
     fn drop(&mut self) {
         if !self.own {
-            HELD.with(|h| h.set(h.get().saturating_sub(1)));
+            // The lock of the file is still held: only this one is given up.
+            HELD.with(|state| {
+                let mut locks = state.borrow_mut();
+                if let Some(at) = locks.iter().rposition(|h| h.is(&self.held.path, &self.held.canonical)) {
+                    locks.remove(at);
+                }
+            });
             return;
         }
-        HELD.with(|h| h.set(0));
+        HELD.with(|state| state.borrow_mut().retain(|h| !h.is(&self.held.path, &self.held.canonical)));
         let mut process = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(file) = process.file.take() {
+        if let Some(at) = process.iter().position(|(held, _)| held == &self.held.canonical) {
+            let (_, file) = process.remove(at);
             platform::unlock(&file);
         }
-        process.held = false;
-        PROCESS_RELEASED.notify_one();
+        PROCESS_RELEASED.notify_all();
     }
 }
 
 /// Opens the lock file, creating it when it is not there yet.
 fn open(path: &Path) -> io::Result<File> {
+    ensure_dir(path);
+    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)
+}
+
+/// Makes the folder of the lock file, so that the path the lock file resolves to is the same every time.
+fn ensure_dir(path: &Path) {
     if let Some(dir) = path.parent()
         && !dir.as_os_str().is_empty()
     {
-        std::fs::create_dir_all(dir)?;
+        let _ = std::fs::create_dir_all(dir);
     }
-    OpenOptions::new().read(true).write(true).create(true).truncate(false).open(path)
+}
+
+/// The path the lock file resolves to: two paths to the same file are one lock. The file itself when it is there,
+/// the folder it is in otherwise.
+fn canonical_path(path: &Path) -> PathBuf {
+    if let Ok(canonical) = path.canonicalize() {
+        return canonical;
+    }
+    if let Some(dir) = path.parent()
+        && let Ok(canonical) = dir.canonicalize()
+        && let Some(name) = path.file_name()
+    {
+        return canonical.join(name);
+    }
+    path.to_path_buf()
 }
 
 #[cfg(unix)]
@@ -219,5 +280,30 @@ mod tests {
         // The lock is given up: it can be taken again.
         let _lock = FileLock::acquire(&path).unwrap();
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    #[test]
+    fn the_lock_of_another_file_is_a_lock_of_its_own() {
+        let dir = std::env::temp_dir().join(format!("sharex-uploaders-lock-other-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let settings = dir.join("UploadersConfig.json");
+        let other = dir.join("OtherConfig.json");
+        {
+            let _lock = FileLock::acquire(&settings).unwrap();
+            // The lock of another file is not the lock this thread holds: it is really taken.
+            let other_lock = FileLock::acquire(&other).unwrap();
+            assert!(holds(&other), "the lock of the other file was not taken");
+            drop(other_lock);
+            assert!(!holds(&other), "the lock of the other file was not given up");
+            assert!(holds(&settings), "the lock of the settings file was given up");
+        }
+        assert!(!holds(&settings), "the lock of the settings file is still held");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// Whether this process holds the lock of `path`.
+    fn holds(path: &Path) -> bool {
+        let canonical = canonical_path(&lock_path(path));
+        PROCESS.lock().unwrap().iter().any(|(held, _)| held == &canonical)
     }
 }
