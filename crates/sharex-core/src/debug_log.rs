@@ -221,9 +221,8 @@ mod tests {
 
     #[test]
     fn the_file_gets_the_earlier_lines_and_the_new_ones() {
-        let dir = std::env::temp_dir().join(format!("sharex-debug-log-{}", std::process::id()));
+        let dir = crate::test_support::temp_dir("debug-log");
         let path = dir.join("Logs").join("ShareX-Log-test.txt");
-        let _ = std::fs::remove_dir_all(&dir);
         let mut log = DebugLog::new();
         log.write_line(time(), "before");
         assert_eq!(log.file_path(), None);

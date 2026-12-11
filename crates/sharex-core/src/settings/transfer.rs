@@ -424,14 +424,8 @@ pub fn restore_files(backup_folder: Option<&Path>, targets: &[PathBuf]) -> Vec<(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::temp_dir;
     use std::io::Cursor;
-
-    fn temp_dir(label: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!("sharex-transfer-{label}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
-    }
 
     fn archive(entries: &[(&str, &str)]) -> Vec<u8> {
         let entries: Vec<(&str, &[u8])> = entries.iter().map(|(n, d)| (*n, d.as_bytes())).collect();

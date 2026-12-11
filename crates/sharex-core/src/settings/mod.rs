@@ -699,8 +699,7 @@ mod tests {
     /// `Vec` members refuse it. The file is read without those `null`s instead of being replaced by the defaults.
     #[test]
     fn a_file_with_nulls_is_read_and_one_without_is_read_exactly() {
-        let dir = std::env::temp_dir().join(format!("sharex-core-nulls-{}-{}", std::process::id(), fastrand::u64(..)));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::temp_dir("nulls");
         let path = dir.join("ApplicationConfig.json");
         std::fs::write(&path, r#"{"ShowTray":false,"CustomScreenshotsPath":null,"HiddenTools":null,"FutureField":null}"#).unwrap();
         let (config, report): (ApplicationConfig, _) = load_reported(&path, None);
@@ -831,8 +830,7 @@ mod tests {
 
     #[test]
     fn an_unreadable_file_is_reported_and_an_empty_or_missing_one_is_not() {
-        let dir = std::env::temp_dir().join(format!("sharex-core-unreadable-{}-{}", std::process::id(), fastrand::u64(..)));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::temp_dir("unreadable");
         let path = dir.join("HotkeysConfig.json");
         let backup = dir.join("Backup");
         let (_, report): (HotkeysConfig, _) = load_reported(&path, Some(&backup));
@@ -856,7 +854,7 @@ mod tests {
 
     #[test]
     fn save_and_load_with_backup() {
-        let dir = std::env::temp_dir().join(format!("sharex-core-test-{}", std::process::id()));
+        let dir = crate::test_support::temp_dir("save-load");
         let path = dir.join("ApplicationConfig.json");
         let backup = dir.join("Backup");
         let mut c = ApplicationConfig::default();

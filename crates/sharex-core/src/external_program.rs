@@ -349,8 +349,7 @@ mod tests {
 
     #[test]
     fn actions_that_do_not_run_leave_the_file_as_it_was() {
-        let dir = std::env::temp_dir().join(format!("sharex-actions-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::temp_dir("actions");
         let file = dir.join("a.png");
         std::fs::write(&file, b"x").unwrap();
         let missing = ExternalProgram::new("Missing", "Z:\\no\\such.exe");

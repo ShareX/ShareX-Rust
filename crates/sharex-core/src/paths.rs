@@ -1025,6 +1025,7 @@ impl AppPaths {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::test_support::temp_dir;
 
     #[test]
     fn the_known_hosts_file_is_in_the_personal_folder_and_none_in_the_sandbox() {
@@ -1527,16 +1528,6 @@ mod tests {
         assert_real_expansion("%MyPictures%", dirs::picture_dir());
         assert_real_expansion("%UserProfile%", dirs::home_dir());
         assert_real_expansion("%ApplicationData%", dirs::config_dir());
-    }
-
-    fn temp_dir(name: &str) -> PathBuf {
-        let dir = std::env::temp_dir().join(format!(
-            "sharex-personal-path-{name}-{}",
-            std::process::id()
-        ));
-        let _ = std::fs::remove_dir_all(&dir);
-        std::fs::create_dir_all(&dir).unwrap();
-        dir
     }
 
     #[test]

@@ -331,8 +331,7 @@ mod tests {
 
     #[test]
     fn a_local_file_is_read_and_other_paths_are_not() {
-        let dir = std::env::temp_dir().join(format!("sharex-clipboard-read-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
+        let dir = crate::test_support::temp_dir("clipboard-read");
         let file = dir.join("a.png");
         std::fs::write(&file, png(3, 3)).unwrap();
         assert!(clipboard_file_is_readable(&file));
