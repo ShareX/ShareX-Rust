@@ -19,7 +19,7 @@ use sharex_core::settings::{self, ApplicationConfig, HotkeysConfig};
 use sharex_uploaders::instances;
 use sharex_uploaders::oauth::secrets::{PlatformSecretStore, SecretStore};
 use sharex_uploaders::routes::{self, RouteOutcome, RouteStore, RouteTarget};
-use sharex_uploaders::{DataKind, Destinations, Job, NoInteraction, UploaderService, UploadersConfig};
+use sharex_uploaders::{DataKind, Job, NoInteraction, UploaderService, UploadersConfig};
 use std::path::Path;
 use std::sync::Arc;
 
@@ -78,31 +78,11 @@ pub fn try_run(args: &[String]) -> Option<i32> {
     Some(code)
 }
 
-fn default_destinations(config: &ApplicationConfig) -> Destinations {
-    let task = &config.default_task_settings;
-    Destinations {
-        image: task.image_destination.clone(),
-        image_file: task.image_file_destination.clone(),
-        text: task.text_destination.clone(),
-        text_file: task.text_file_destination.clone(),
-        file: task.file_destination.clone(),
-        url_shortener: task.url_shortener_destination.clone(),
-    }
-}
-
 fn data_kind_for(path: &Path, app_config: &ApplicationConfig, as_file: bool) -> DataKind {
     if as_file {
         return DataKind::File;
     }
-    let ext = path.extension().map(|e| e.to_string_lossy().to_lowercase()).unwrap_or_default();
-    let adv = app_config.default_task_settings.advanced();
-    if adv.image_extensions.iter().any(|e| e.eq_ignore_ascii_case(&ext)) {
-        DataKind::Image
-    } else if adv.text_extensions.iter().any(|e| e.eq_ignore_ascii_case(&ext)) {
-        DataKind::Text
-    } else {
-        DataKind::File
-    }
+    sharex_app::upload_jobs::find_data_type(path, &app_config.default_task_settings)
 }
 
 fn run_instance(args: &[String], uploaders: &UploadersConfig, store: &RouteStore, secrets: &PlatformSecretStore) -> i32 {
@@ -493,7 +473,7 @@ fn run_upload(args: &[String], paths: &AppPaths, app_config: &ApplicationConfig,
         }
     };
     let file_name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file_str.clone());
-    let destinations = default_destinations(app_config);
+    let destinations = sharex_app::upload::destinations(&app_config.default_task_settings);
     let filters = &app_config.default_task_settings.upload().uploader_filters;
     let task_overrides = &app_config.default_task_settings.route_overrides;
     let kind = data_kind_for(path, app_config, as_file);
@@ -561,7 +541,7 @@ fn explain_file(
 ) -> i32 {
     let path = Path::new(file);
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| file.to_string());
-    let destinations = default_destinations(app_config);
+    let destinations = sharex_app::upload::destinations(&app_config.default_task_settings);
     let table = store.snapshot();
     let filters = &app_config.default_task_settings.upload().uploader_filters;
     let task_overrides = &app_config.default_task_settings.route_overrides;
