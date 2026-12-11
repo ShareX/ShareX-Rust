@@ -6,6 +6,7 @@
 //! and the box, the GPU's box shadow for the shadow) and only the few small [`corner_patches`] where the rounded box
 //! covers the image on the CPU, so moving a slider does not redraw and upload the whole output.
 
+use crate::color;
 use crate::effects::{gaussian_blur, par_bands, radius_to_sigma};
 use image::RgbaImage;
 use sharex_annotate::{Rect, Rgba8};
@@ -154,10 +155,6 @@ pub fn layout(width: u32, height: u32, insets: (u32, u32, u32, u32), s: &Setting
     let frame_box = Rect::new(mx, my, mx + vw + s.padding * 2.0, my + vh + s.padding * 2.0);
     let viewport = Rect::new(mx + s.padding, my + s.padding, mx + s.padding + vw, my + s.padding + vh);
     Layout { width: out_w as u32, height: out_h as u32, frame_box, viewport, image_origin: (viewport.left - il as f32, viewport.top - it as f32) }
-}
-
-fn color(c: Rgba8) -> tiny_skia::Color {
-    tiny_skia::Color::from_rgba8(c.r, c.g, c.b, c.a)
 }
 
 fn rounded(r: Rect, radius: f32) -> Option<tiny_skia::Path> {
