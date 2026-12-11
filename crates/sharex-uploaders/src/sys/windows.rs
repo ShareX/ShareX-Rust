@@ -180,7 +180,8 @@ pub fn os_random(buf: &mut [u8]) -> std::io::Result<()> {
     }
 }
 
-fn wide(s: &str) -> Vec<u16> {
+/// `s` as a NUL-terminated UTF-16 string for Win32 calls.
+pub(super) fn wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
