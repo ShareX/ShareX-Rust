@@ -1339,7 +1339,7 @@ impl UploadersConfig {
 
     /// The settings of an `UploadersConfig.json` text, reading the values legacy ShareX saved encrypted.
     pub fn from_legacy_json(text: &str) -> serde_json::Result<Self> {
-        Self::from_legacy_value(serde_json::from_str(text.trim_start_matches('\u{feff}'))?)
+        Self::from_legacy_value(serde_json::from_str(sharex_core::settings::strip_bom(text))?)
     }
 
     /// The settings of an `UploadersConfig.json` value: every `$DPAPIEncrypted$` value at an

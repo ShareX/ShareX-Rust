@@ -885,7 +885,7 @@ pub fn read_hotkeys_strict(path: &Path) -> Result<HotkeysConfig, String> {
         return Ok(HotkeysConfig::default());
     }
     let text = std::fs::read_to_string(path).map_err(|e| format!("could not read {}: {e}", path.display()))?;
-    serde_json::from_str(text.trim_start_matches('\u{feff}')).map_err(|e| format!("could not parse {}: {e}", path.display()))
+    serde_json::from_str(sharex_core::settings::strip_bom(&text)).map_err(|e| format!("could not parse {}: {e}", path.display()))
 }
 
 /// Saved owner-only, as `AppState::save` saves this file (its task settings can hold API keys), and like every settings

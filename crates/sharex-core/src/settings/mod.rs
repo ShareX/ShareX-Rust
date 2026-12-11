@@ -13,6 +13,7 @@ pub use application::{ApplicationConfig, ClipboardFormat, QuickTaskInfo, ThemeOp
 pub use history::{HistoryColumnSettings, HistorySettings, ImageHistorySettings, WindowState};
 pub use hotkeys::{HotkeySettings, HotkeysConfig};
 pub use task::*;
+pub use transfer::strip_bom;
 
 use crate::files::{file_name, with_suffix};
 use anyhow::Context;
@@ -373,7 +374,7 @@ fn load_candidates<T: Default>(
             Err(e) => {
                 log::warn!("settings load failed: {}: {e:#}", candidate.display());
                 // An empty file (a save cut short) holds nothing to lose.
-                if i == 0 && std::fs::read_to_string(&candidate).map_or(true, |t| !t.trim_start_matches('\u{feff}').trim().is_empty()) {
+                if i == 0 && std::fs::read_to_string(&candidate).map_or(true, |t| !strip_bom(&t).trim().is_empty()) {
                     report.unreadable = Some(format!("{e:#}"));
                 }
             }
@@ -403,7 +404,7 @@ fn read<T>(path: &Path, parse: &mut dyn FnMut(serde_json::Value) -> anyhow::Resu
         return Ok(None);
     }
     let text = std::fs::read_to_string(path)?;
-    let text = text.trim_start_matches('\u{feff}');
+    let text = strip_bom(&text);
     if text.trim().is_empty() {
         anyhow::bail!("file is empty");
     }
@@ -974,9 +975,9 @@ mod reference_files {
         };
         let text = std::fs::read_to_string(path).unwrap();
         let original: serde_json::Value =
-            serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap();
+            serde_json::from_str(strip_bom(&text)).unwrap();
         let config: ApplicationConfig =
-            serde_json::from_str(text.trim_start_matches('\u{feff}')).unwrap();
+            serde_json::from_str(strip_bom(&text)).unwrap();
         let written = serde_json::to_value(&config).unwrap();
         let mut diffs = Vec::new();
         diff("", &original, &written, &mut diffs);

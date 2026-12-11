@@ -503,7 +503,7 @@ fn personal_path_config_file_in(
 /// `PersonalPathManager.ReadConfig`: the file's text, trimmed, or empty when there is no file.
 pub fn read_personal_path_config(file: &Path) -> String {
     std::fs::read_to_string(file)
-        .map(|s| s.trim_start_matches('\u{feff}').trim().to_string())
+        .map(|s| crate::settings::strip_bom(&s).trim().to_string())
         .unwrap_or_default()
 }
 
