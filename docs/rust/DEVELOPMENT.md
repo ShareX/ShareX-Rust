@@ -162,6 +162,11 @@ old checkout. `cargo clean -p <crate>` fixes it.
 
 ## Comparing with Avalonia ShareX
 
+The Rust build reads nothing from `legacy/`, which will be removed: the files it embeds or ships (sounds, the logo, the
+name and emoji lists, the emoji catalog, the OCR models) are copies in the crates' own `assets/` folders and
+`crates/sharex-ocr/models`. Tests that compare with the C# sources read them at run time and skip when `legacy/` is
+missing.
+
 The C# solution (now in `legacy/`) builds with the .NET SDK and is the visual reference:
 
 ```sh

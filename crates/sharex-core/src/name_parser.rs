@@ -23,31 +23,14 @@ const ALPHANUMERIC_INVERSE: &str = "0123456789abcdefghijklmnopqrstuvwxyzABCDEFGH
 const HEXADECIMAL: &str = "0123456789ABCDEF";
 const BASE56: &str = "23456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnpqrstuvwxyz";
 
-const ADJECTIVES: &str = include_str!("../../../legacy/ShareX.HelpersLib/Resources/adjectives.txt");
-const ANIMALS: &str = include_str!("../../../legacy/ShareX.HelpersLib/Resources/animals.txt");
-const EMOJI_SOURCE: &str = include_str!("../../../legacy/ShareX.HelpersLib/Emoji.cs");
+const ADJECTIVES: &str = include_str!("../assets/adjectives.txt");
+const ANIMALS: &str = include_str!("../assets/animals.txt");
+/// `Emoji.Emojis`, one per line: the smileys, animals and nature, food and drink, travel and places, and objects lists.
+const EMOJI_LIST: &str = include_str!("../assets/emojis.txt");
 
-/// `Emoji.Emojis`: the smileys, animals and nature, food and drink, travel and places, and objects lists.
 fn emojis() -> &'static [String] {
     static LIST: std::sync::OnceLock<Vec<String>> = std::sync::OnceLock::new();
-    LIST.get_or_init(|| {
-        let mut out = Vec::new();
-        for name in [
-            "Smileys",
-            "AnimalsNature",
-            "FoodDrink",
-            "TravelPlaces",
-            "Objects",
-        ] {
-            let marker = format!("public static string[] {name} = new string[] {{");
-            if let Some(start) = EMOJI_SOURCE.find(&marker) {
-                let rest = &EMOJI_SOURCE[start + marker.len()..];
-                let body = &rest[..rest.find('}').unwrap_or(rest.len())];
-                out.extend(body.split('"').skip(1).step_by(2).map(str::to_string));
-            }
-        }
-        out
-    })
+    LIST.get_or_init(|| EMOJI_LIST.lines().filter(|l| !l.is_empty()).map(str::to_string).collect())
 }
 
 fn random_line(text: &str) -> String {

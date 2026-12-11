@@ -5,7 +5,7 @@ use serde::Deserialize;
 use std::sync::OnceLock;
 
 /// The catalog file of the C# app, compiled in.
-const CATALOG_JSON: &str = include_str!("../../../legacy/ShareX.ImageEditor/Assets/emoji-catalog.json");
+const CATALOG_JSON: &str = include_str!("../assets/emoji-catalog.json");
 
 /// The groups in the order they are offered; groups not listed follow by name (`OrderedGroups`).
 const ORDERED_GROUPS: &[&str] =

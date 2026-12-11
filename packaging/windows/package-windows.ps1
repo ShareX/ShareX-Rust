@@ -108,7 +108,7 @@ try {
             $mDir = Join-Path $modelsDest $model
             New-Item -ItemType Directory -Path $mDir -Force | Out-Null
             foreach ($file in @("inference.onnx", "inference.yml")) {
-                Copy-Item -LiteralPath (Join-Path $repoRoot "legacy\ShareX.OCR\Models\$model\$file") -Destination (Join-Path $mDir $file) -Force
+                Copy-Item -LiteralPath (Join-Path $repoRoot "crates\sharex-ocr\models\$model\$file") -Destination (Join-Path $mDir $file) -Force
             }
         }
     }

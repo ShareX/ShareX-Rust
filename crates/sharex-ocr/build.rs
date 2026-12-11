@@ -1,7 +1,6 @@
 //! Puts the PaddleOCR models next to the executables under `Models/`, where the C# app ships them
 //! (`ShareX.OCR.csproj` copies `Models/**` to the output) and where `OcrEngine::default_models_folder` looks. The
-//! models are read from `legacy/ShareX.OCR/Models`, as `sharex-l10n` reads the legacy RESX catalogs, so the 31 MB of
-//! model files are not kept twice in the repository. Packaging (zip, installer) takes the folder from there with the
+//! models are read from this crate's `models/` folder. Packaging (zip, installer) takes the folder from there with the
 //! executables.
 
 use std::path::{Path, PathBuf};
@@ -10,7 +9,7 @@ const MODELS: [&str; 2] = ["PP-OCRv6_small_det", "PP-OCRv6_small_rec"];
 const FILES: [&str; 2] = ["inference.onnx", "inference.yml"];
 
 fn main() {
-    let source = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("../../legacy/ShareX.OCR/Models");
+    let source = PathBuf::from(std::env::var_os("CARGO_MANIFEST_DIR").unwrap()).join("models");
     for model in MODELS {
         for file in FILES {
             println!("cargo:rerun-if-changed={}", source.join(model).join(file).display());

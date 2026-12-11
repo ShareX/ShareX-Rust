@@ -4,8 +4,8 @@
 Usage: affected-packages.py <base-commit> <head-commit>
 
 Prints `--workspace` when a change can reach every package (the root Cargo.toml or Cargo.lock, the toolchain or cargo
-config, or the CI files). A file in legacy/ counts for the packages that build from it: the OCR models for
-sharex-ocr, and a file a package's source names (`include_bytes!`, `include_str!`).
+config, or the CI files). A file in legacy/ counts for the packages whose tests compare with it: the ones whose source
+names it.
 Other files outside a package (docs) are ignored. Otherwise prints `-p <name>` for each package that changed plus every
 workspace package that depends on one of them, directly or not (normal, dev and build dependencies). Prints nothing
 when no package changed.
@@ -20,8 +20,6 @@ from pathlib import Path
 # Changes here can affect every package.
 GLOBAL_FILES = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", ".github/workflows/rust.yml"}
 GLOBAL_DIRS = (".cargo/", ".github/scripts/")
-# Folders of legacy/ a package's build script reads.
-LEGACY_DIRS = {"legacy/ShareX.OCR/Models/": "sharex-ocr"}
 
 
 def run(*args: str) -> str:
@@ -51,7 +49,6 @@ def main() -> int:
             print("--workspace")
             return 0
         if path.startswith("legacy/"):
-            touched.update(name for prefix, name in LEGACY_DIRS.items() if path.startswith(prefix))
             touched.update(name for d, name in dirs.items() if path in source_of(d))
             continue
         owner = next((name for d, name in dirs.items() if path.startswith(d + "/")), None)

@@ -85,7 +85,7 @@ OTHER = (
     (
         "PaddleOCR models (Models/)",
         "The OCR models PP-OCRv6_small_det and PP-OCRv6_small_rec, https://github.com/PaddlePaddle/PaddleOCR",
-        "legacy/Licenses/PaddleOCR_license.txt",
+        "packaging/licenses/PaddleOCR.txt",
     ),
     (
         "Inter font",
@@ -100,7 +100,7 @@ OTHER = (
     (
         "Avalonia",
         "The editors' menu keyboard handling is ported from Avalonia, https://avaloniaui.net",
-        "legacy/Licenses/Avalonia_license.txt",
+        "packaging/licenses/Avalonia.txt",
     ),
     (
         ".NET Windows Forms cursors",

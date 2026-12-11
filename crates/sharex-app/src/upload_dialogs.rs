@@ -2157,7 +2157,7 @@ mod tests {
 
     #[test]
     fn input_box_window_size_follows_the_csharp_xaml() {
-        let xaml = include_str!("../../../legacy/ShareX.HelpersLib/Presentation/InputBox/InputBoxWindow.axaml");
+        let Some(xaml) = crate::test_support::legacy_source("ShareX.HelpersLib/Presentation/InputBox/InputBoxWindow.axaml") else { return };
         // The window's own attributes come first in the file, before the text box's `MinHeight`.
         let attr = |name: &str| -> f32 {
             let key = format!(" {name}=\"");
@@ -2213,11 +2213,17 @@ mod tests {
 
     #[test]
     fn prompt_windows_follow_the_csharp_xaml() {
-        let email = include_str!("../../../legacy/ShareX.UploadersLib/Presentation/Email/EmailWindow.axaml");
-        let youtube = include_str!("../../../legacy/ShareX.UploadersLib/Presentation/YouTube/YouTubeVideoOptionsWindow.axaml");
-        let output = include_str!("../../../legacy/ShareX.HelpersLib/Presentation/OutputBox/OutputBoxWindow.axaml");
-        let input = include_str!("../../../legacy/ShareX.HelpersLib/Presentation/InputBox/InputBoxWindow.axaml");
-        let styles = include_str!("../../../legacy/ShareX.Avalonia/Theming/ControlStyles.axaml");
+        use crate::test_support::legacy_source;
+        let (Some(email), Some(youtube), Some(output), Some(input), Some(styles)) = (
+            legacy_source("ShareX.UploadersLib/Presentation/Email/EmailWindow.axaml"),
+            legacy_source("ShareX.UploadersLib/Presentation/YouTube/YouTubeVideoOptionsWindow.axaml"),
+            legacy_source("ShareX.HelpersLib/Presentation/OutputBox/OutputBoxWindow.axaml"),
+            legacy_source("ShareX.HelpersLib/Presentation/InputBox/InputBoxWindow.axaml"),
+            legacy_source("ShareX.Avalonia/Theming/ControlStyles.axaml"),
+        ) else {
+            return;
+        };
+        let (email, youtube, output, input, styles) = (email.as_str(), youtube.as_str(), output.as_str(), input.as_str(), styles.as_str());
         let size = |xaml: &str| (xaml_attr(xaml, "<Window", "Width"), xaml_attr(xaml, "<Window", "Height"));
         let min_size = |xaml: &str| (xaml_attr(xaml, "<Window", "MinWidth"), xaml_attr(xaml, "<Window", "MinHeight"));
         // The grid under `ThemeVariantScope`: its margin, and the spacing between the content and the button row.
