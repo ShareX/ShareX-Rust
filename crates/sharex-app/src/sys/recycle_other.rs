@@ -79,7 +79,6 @@ mod tests {
         }
     }
 
-    /// A folder of its own under the system temp folder.
     use crate::test_support::temp_dir;
 
     fn fake(fail: bool) -> FakeTrash {
