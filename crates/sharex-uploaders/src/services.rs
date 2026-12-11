@@ -75,9 +75,7 @@ pub fn owncloud(job: &Job, config: &UploadersConfig, data: Arc<[u8]>, file_name:
     let Some(r) = http::request(job, &mut result.errors, Method::Put, &upload_url, &headers, body) else {
         return result;
     };
-    result.set_response(&r);
-    result.is_success = r.is_success();
-    result.response_info = Some(r);
+    result.is_success = result.record_response(r);
     if !result.is_success {
         return result;
     }
@@ -585,9 +583,7 @@ pub fn pushbullet_push_link(job: &Job, settings: &PushbulletSettings, api_url: &
         ("body".to_string(), target_url.to_string()),
     ];
     if let Some(r) = http::request(job, &mut result.errors, Method::Post, api_url, &headers, Body::Multipart(Multipart::new(args))) {
-        result.set_response(&r);
-        result.is_success = r.is_success();
-        result.response_info = Some(r);
+        result.is_success = result.record_response(r);
     }
     result
 }

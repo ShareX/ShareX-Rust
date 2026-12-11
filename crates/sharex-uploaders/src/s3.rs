@@ -437,10 +437,7 @@ fn upload_single(
     let body = Body::Stream { data, content_type: Some(content_type.into()) };
     match http::request(job, &mut result.errors, Method::Put, &url, &headers, body) {
         Some(r) => {
-            let ok = r.is_success();
-            result.set_response(&r);
-            result.response_info = Some(r);
-            ok
+            result.record_response(r)
         }
         None => false,
     }
@@ -574,8 +571,7 @@ fn upload_multipart(
         ) && r.is_success()
             && !is_s3_error_xml(&r.text)
         {
-            result.set_response(&r);
-            result.response_info = Some(r);
+            result.record_response(r);
             return true;
         }
     }

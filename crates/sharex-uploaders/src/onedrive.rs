@@ -353,8 +353,7 @@ pub fn upload_with_segment_size_at(
             }
             maybe_resp => {
                 if let Some(r) = maybe_resp {
-                    result.set_response(&r);
-                    result.response_info = Some(r);
+                    result.record_response(r);
                 }
                 if !job.is_cancelled() {
                     let mut ignored = Vec::new();
@@ -365,8 +364,7 @@ pub fn upload_with_segment_size_at(
         }
     };
 
-    result.set_response(&last_resp);
-    result.response_info = Some(last_resp);
+    result.record_response(last_resp);
     if let Ok(upload_info) = serde_json::from_str::<OneDriveFileInfo>(&result.response)
         && !upload_info.id.is_empty()
     {

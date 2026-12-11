@@ -211,9 +211,7 @@ pub fn vgyme_at(
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, endpoint, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.set_response(&resp);
-    let http_ok = resp.is_success();
-    result.response_info = Some(resp);
+    let http_ok = result.record_response(resp);
     if !http_ok {
         return result;
     }
@@ -374,9 +372,7 @@ pub fn imageshack_at(
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, &endpoint, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.set_response(&resp);
-    let http_ok = resp.is_success();
-    result.response_info = Some(resp);
+    let http_ok = result.record_response(resp);
     if !http_ok {
         return result;
     }
@@ -597,9 +593,7 @@ pub fn flickr_at(
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, upload_url, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.set_response(&resp);
-    let http_ok = resp.is_success();
-    result.response_info = Some(resp);
+    let http_ok = result.record_response(resp);
     if !http_ok {
         return result;
     }
@@ -780,9 +774,7 @@ pub fn photobucket_at(
     let Some(resp) = http::request(job, &mut result.errors, Method::Post, &target_url, &[], Body::Multipart(form)) else {
         return result;
     };
-    result.set_response(&resp);
-    let http_ok = resp.is_success();
-    result.response_info = Some(resp);
+    let http_ok = result.record_response(resp);
     if !http_ok {
         return result;
     }

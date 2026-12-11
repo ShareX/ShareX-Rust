@@ -165,8 +165,7 @@ pub fn upload_with_endpoint(
                 };
                 result.is_success = true;
                 result.url = remote_location;
-                result.set_response(&resp);
-                result.response_info = Some(resp);
+                result.record_response(resp);
                 return result;
             }
             UploadAttempt::RetryNewUrl => {

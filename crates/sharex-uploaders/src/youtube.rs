@@ -215,9 +215,7 @@ pub fn upload_with_oauth_at(
         return result;
     };
 
-    result.set_response(&resp);
-    let ok = resp.is_success();
-    result.response_info = Some(resp);
+    let ok = result.record_response(resp);
     if !ok {
         return result;
     }
