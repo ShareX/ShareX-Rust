@@ -14,7 +14,7 @@ pub use history::{HistoryColumnSettings, HistorySettings, ImageHistorySettings, 
 pub use hotkeys::{HotkeySettings, HotkeysConfig};
 pub use task::*;
 
-use crate::files::file_name;
+use crate::files::{file_name, with_suffix};
 use anyhow::Context;
 use serde::{Serialize, de::DeserializeOwned};
 use std::path::{Path, PathBuf};
@@ -557,12 +557,6 @@ fn backup_weekly(path: &Path, folder: &Path, owner_only: bool) -> anyhow::Result
         }
     }
     Ok(())
-}
-
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut s = path.as_os_str().to_owned();
-    s.push(suffix);
-    PathBuf::from(s)
 }
 
 #[cfg(test)]

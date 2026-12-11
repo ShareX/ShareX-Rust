@@ -14,6 +14,7 @@
 //! commit that stops half way.
 
 use super::{ApplicationConfig, HotkeysConfig, SHAREX_VERSION};
+use crate::files::with_suffix;
 use std::fmt;
 use std::io::{Read, Seek, Write};
 use std::path::{Path, PathBuf};
@@ -418,12 +419,6 @@ pub fn restore_files(backup_folder: Option<&Path>, targets: &[PathBuf]) -> Vec<(
         }
     }
     failed
-}
-
-fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
-    let mut s = path.as_os_str().to_owned();
-    s.push(suffix);
-    PathBuf::from(s)
 }
 
 #[cfg(test)]

@@ -1,6 +1,6 @@
 //! File type helpers (`FileHelpers`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 pub const IMAGE_EXTENSIONS: &[&str] = &["jpg", "jpeg", "png", "gif", "bmp", "ico", "webp"];
 pub const TEXT_EXTENSIONS: &[&str] = &[
@@ -17,6 +17,13 @@ fn has_extension(path: &Path, list: &[&str]) -> bool {
     path.extension()
         .map(|e| e.to_string_lossy().to_lowercase())
         .is_some_and(|e| list.contains(&e.as_str()))
+}
+
+/// `path` with `suffix` added to the end of its last part (`settings.json` + `.temp` is `settings.json.temp`).
+pub fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
+    let mut s = path.as_os_str().to_owned();
+    s.push(suffix);
+    PathBuf::from(s)
 }
 
 pub fn is_image_file(path: &Path) -> bool {
