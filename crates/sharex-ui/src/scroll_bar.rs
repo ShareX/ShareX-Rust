@@ -21,6 +21,7 @@
 //! (a menu flyout, a tool bar) gets the same step without the bar ([`ScrollBar::wheel_only`], [`ScrollBarExt::wheel_step`]);
 //! every scroll viewer has one or the other, or [`ScrollBar::own_wheel`] (`tests/wheel_step_everywhere.rs`).
 
+use crate::layout_round::{device_px, device_stroke};
 use crate::flyout::{FlyoutEntry, FlyoutMenu};
 use crate::Theme;
 use gpui::component::scroll::ScrollbarHandle;
@@ -1469,17 +1470,6 @@ fn paint_arrow(button: Bounds<Pixels>, arrow: Arrow, color: Hsla, window: &mut W
     }
 }
 
-/// GPUI's rounding of a length to device pixels (`round_to_device_pixel`: half toward zero).
-fn device_px(logical: f32, scale: f32) -> f32 {
-    let v = logical * scale;
-    (v.abs() - 0.5).ceil().copysign(v)
-}
-
-/// A viewer's `scaled_border(logical)` in device pixels ([`crate::border::width_at`]).
-fn device_stroke(logical: f32, scale: f32) -> f32 {
-    if logical == 0.0 { 0.0 } else { (crate::border::width_at(logical.max(0.0), scale) * scale).round() }
-}
-
 /// The inset from the viewer's padding edge, in logical px, that puts the anchor twice the border above the first row
 /// once GPUI has rounded everything to device pixels: `padding - 2 * border`, in whole device pixels.
 fn anchor_inset(padding: f32, border: f32, scale: f32) -> f32 {
@@ -1496,9 +1486,9 @@ mod tests {
         // reachable when it doesn't).
         for scale in [1.0, 1.25, 1.5, 1.75, 2.0, 2.25, 2.5, 3.0] {
             for (padding, row) in [(6.0, 34.0), (2.0, 39.0)] {
-                let (b, p) = (super::device_stroke(1.0, scale), super::device_px(padding, scale));
-                let rows = 3.0 * super::device_px(row, scale);
-                let anchor = b + super::device_px(super::anchor_inset(padding, 1.0, scale), scale);
+                let (b, p) = (crate::layout_round::device_stroke(1.0, scale), crate::layout_round::device_px(padding, scale));
+                let rows = 3.0 * crate::layout_round::device_px(row, scale);
+                let anchor = b + crate::layout_round::device_px(super::anchor_inset(padding, 1.0, scale), scale);
                 let first = b + p;
                 let measured = (first + rows) - anchor.min(first) + 2.0 * p;
                 assert_eq!(measured, 2.0 * b + 2.0 * p + rows, "scale {scale}, padding {padding}");
