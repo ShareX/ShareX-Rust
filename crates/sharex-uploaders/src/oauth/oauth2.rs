@@ -38,6 +38,20 @@ pub fn google_oauth2_config(scope: impl Into<String>) -> OAuth2ClientConfig {
     }
 }
 
+/// Google's API host, which Google Drive, YouTube and GCS call by default.
+const GOOGLE_API_BASE: &str = "https://www.googleapis.com";
+
+/// [`google_oauth2_config`] with the token and user-info endpoints under `api_base` when it is not Google's own API
+/// host, so tests can point a Google uploader at a local server.
+pub(crate) fn google_oauth2_config_at(scope: &str, api_base: &str) -> OAuth2ClientConfig {
+    let mut cfg = google_oauth2_config(scope);
+    if api_base != GOOGLE_API_BASE {
+        cfg.token_endpoint = format!("{}/token", api_base.trim_end_matches('/'));
+        cfg.user_info_endpoint = Some(format!("{}/oauth2/v3/userinfo", api_base.trim_end_matches('/')));
+    }
+    cfg
+}
+
 /// Builds the browser authorization URL (`response_type=code`), populating `info.proof` if PKCE is configured.
 pub fn build_authorization_url(
     info: &mut OAuth2Info,
@@ -216,6 +230,24 @@ pub fn ensure_authorized(
         return false;
     }
     true
+}
+
+/// The bearer header of `service`'s sign-in, refreshed if it expired, or `None` with a login error in `errors`.
+pub(crate) fn authorized_bearer(
+    job: &Job,
+    errors: &mut Vec<String>,
+    auth: Option<&mut OAuth2Info>,
+    config: &OAuth2ClientConfig,
+    service: &str,
+) -> Option<(String, String)> {
+    let Some(info) = auth else {
+        errors.push(tr(s::UploaderErrors_Service_login_is_required).replace("{0}", service));
+        return None;
+    };
+    if !ensure_authorized(job, errors, info, config, Some(service)) {
+        return None;
+    }
+    info.bearer_header()
 }
 
 /// Fetches OpenID Connect / Google user profile info using the current bearer token (`GoogleOAuth2.GetUserInfoAsync`).
