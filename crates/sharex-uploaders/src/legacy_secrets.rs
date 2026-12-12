@@ -2362,7 +2362,7 @@ mod tests {
 
         merge_disk_values(&mut config, &disk);
         let token = config.box_oauth2_info.unwrap().token.unwrap();
-        assert!(!is_protected(&token.access_token), "raw store blob leaked into memory: {}", token.access_token);
-        assert!(!is_protected(&token.refresh_token), "raw DPAPI blob leaked into memory: {}", token.refresh_token);
+        assert!(!is_protected(&token.access_token), "raw store blob leaked into memory");
+        assert!(!is_protected(&token.refresh_token), "raw DPAPI blob leaked into memory");
     }
 }
