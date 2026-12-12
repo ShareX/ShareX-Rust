@@ -126,6 +126,74 @@ fn hmac<const BLOCK: usize, const OUT: usize>(
     hash(&[&o_pad, &inner_hash])
 }
 
+/// RFC 1320 MD4 digest (used by NTLMv2 `NTOWFv2` password hashing on Unix).
+pub fn md4(data: &[u8]) -> [u8; 16] {
+    let mut state = [0x6745_2301u32, 0xefcd_ab89, 0x98ba_dcfe, 0x1032_5476];
+    let bit_len = (data.len() as u64).wrapping_mul(8);
+    let mut padded = Vec::with_capacity(data.len() + 72);
+    padded.extend_from_slice(data);
+    padded.push(0x80);
+    while padded.len() % 64 != 56 {
+        padded.push(0);
+    }
+    padded.extend_from_slice(&bit_len.to_le_bytes());
+
+    let (blocks, _) = padded.as_chunks::<64>();
+    for block in blocks {
+        let mut x = [0u32; 16];
+        let (words, _) = block.as_chunks::<4>();
+        for (i, &word) in words.iter().enumerate() {
+            x[i] = u32::from_le_bytes(word);
+        }
+        let [mut a, mut b, mut c, mut d] = state;
+
+        // Round 1
+        for i in 0..4 {
+            let k = i * 4;
+            a = a.wrapping_add((b & c) | (!b & d)).wrapping_add(x[k]).rotate_left(3);
+            d = d.wrapping_add((a & b) | (!a & c)).wrapping_add(x[k + 1]).rotate_left(7);
+            c = c.wrapping_add((d & a) | (!d & b)).wrapping_add(x[k + 2]).rotate_left(11);
+            b = b.wrapping_add((c & d) | (!c & a)).wrapping_add(x[k + 3]).rotate_left(19);
+        }
+        // Round 2
+        for i in 0..4 {
+            a = a.wrapping_add((b & c) | (b & d) | (c & d)).wrapping_add(x[i]).wrapping_add(0x5a82_7999).rotate_left(3);
+            d = d.wrapping_add((a & b) | (a & c) | (b & c)).wrapping_add(x[i + 4]).wrapping_add(0x5a82_7999).rotate_left(5);
+            c = c.wrapping_add((d & a) | (d & b) | (a & b)).wrapping_add(x[i + 8]).wrapping_add(0x5a82_7999).rotate_left(9);
+            b = b.wrapping_add((c & d) | (c & a) | (d & a)).wrapping_add(x[i + 12]).wrapping_add(0x5a82_7999).rotate_left(13);
+        }
+        // Round 3
+        for &i in &[0usize, 2, 1, 3] {
+            a = a.wrapping_add(b ^ c ^ d).wrapping_add(x[i]).wrapping_add(0x6ed9_eba1).rotate_left(3);
+            d = d.wrapping_add(a ^ b ^ c).wrapping_add(x[i + 8]).wrapping_add(0x6ed9_eba1).rotate_left(9);
+            c = c.wrapping_add(d ^ a ^ b).wrapping_add(x[i + 4]).wrapping_add(0x6ed9_eba1).rotate_left(11);
+            b = b.wrapping_add(c ^ d ^ a).wrapping_add(x[i + 12]).wrapping_add(0x6ed9_eba1).rotate_left(15);
+        }
+
+        state[0] = state[0].wrapping_add(a);
+        state[1] = state[1].wrapping_add(b);
+        state[2] = state[2].wrapping_add(c);
+        state[3] = state[3].wrapping_add(d);
+    }
+
+    let mut out = [0u8; 16];
+    for (i, w) in state.iter().enumerate() {
+        out[i * 4..i * 4 + 4].copy_from_slice(&w.to_le_bytes());
+    }
+    out
+}
+
+/// RFC 2104 HMAC-MD5 using `md5::Md5` (used by NTLMv2 authentication on Unix).
+pub fn hmac_md5(key: &[u8], data: &[u8]) -> [u8; 16] {
+    hmac::<64, 16>(key, data, |chunks| {
+        let mut h = md5::Md5::new();
+        for chunk in chunks {
+            h.update(chunk);
+        }
+        h.finalize().into()
+    })
+}
+
 /// RFC 2104 HMAC-SHA1 using `sha1::Sha1` (used by OAuth 1.0a `HMAC-SHA1`).
 pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
     hmac::<64, 20>(key, data, |chunks| {
@@ -983,6 +1051,33 @@ mod tests {
         let msg = br#"{"paste":"Hello PrivateBin v2 encryption!"}"#;
         let enc = aes256_cbc_encrypt(&key, &iv, msg);
         assert_eq!(aes256_cbc_decrypt(&key, &iv, &enc).unwrap(), msg);
+    }
+
+    #[test]
+    fn rfc1320_md4_vectors() {
+        assert_eq!(hex_lower(&md4(b"")), "31d6cfe0d16ae931b73c59d7e0c089c0");
+        assert_eq!(hex_lower(&md4(b"a")), "bde52cb31de33e46245e05fbdbd6fb24");
+        assert_eq!(hex_lower(&md4(b"abc")), "a448017aaf21d8525fc10ae87aa6729d");
+        assert_eq!(hex_lower(&md4(b"message digest")), "d9130a8164549fe818874806e1c7014b");
+        assert_eq!(hex_lower(&md4(b"abcdefghijklmnopqrstuvwxyz")), "d79e1c308aa5bbcdeea8ed63df412da9");
+        assert_eq!(
+            hex_lower(&md4(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789")),
+            "043f8582f241db351ce627e153e7f0e4"
+        );
+        assert_eq!(
+            hex_lower(&md4(b"12345678901234567890123456789012345678901234567890123456789012345678901234567890")),
+            "e33b4ddc9c38f2199c3e7b164fcc0536"
+        );
+    }
+
+    #[test]
+    fn rfc2202_hmac_md5_vectors() {
+        assert_eq!(hex_lower(&hmac_md5(&[0x0bu8; 16], b"Hi There")), "9294727a3638bb1c13f48ef8158bfc9d");
+        assert_eq!(hex_lower(&hmac_md5(b"Jefe", b"what do ya want for nothing?")), "750c783e6ab0b503eaa86e310a5db738");
+        assert_eq!(
+            hex_lower(&hmac_md5(&[0xaau8; 80], b"Test Using Larger Than Block-Size Key - Hash Key First")),
+            "6b1ab7fe4bd7bf8f0b62e6ce61b9d0cd"
+        );
     }
 
     #[test]

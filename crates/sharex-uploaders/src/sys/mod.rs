@@ -13,6 +13,8 @@ mod linux;
 mod macos;
 #[cfg(target_os = "windows")]
 mod sspi;
+#[cfg(any(target_os = "linux", target_os = "macos"))]
+mod unix_ntauth;
 #[cfg(target_os = "windows")]
 mod windows;
 
@@ -69,20 +71,21 @@ pub fn system_proxy(target: &str) -> Option<String> {
     }
 }
 
-/// An NTLM or Negotiate sign-in to a proxy, through the operating system: SSPI on Windows, as .NET uses it there.
-/// Elsewhere .NET goes through GSSAPI; that is not done here (#1638), so [`NtAuth::AVAILABLE`] is false and the
-/// proxy's other schemes are used.
+/// An NTLM or Negotiate sign-in to a proxy: SSPI on Windows (as .NET uses it there), and NTLMv2 / SPNEGO plus
+/// dynamically loaded GSSAPI (`libgssapi_krb5` / `GSS.framework`) on Linux and macOS (#1638).
 pub(crate) struct NtAuth {
     #[cfg(target_os = "windows")]
     inner: sspi::NtAuth,
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    inner: unix_ntauth::NtAuth,
 }
 
 impl NtAuth {
     /// Whether this platform signs in with NTLM and Negotiate.
-    pub(crate) const AVAILABLE: bool = cfg!(target_os = "windows");
+    pub(crate) const AVAILABLE: bool = cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos"));
 
     /// A sign-in with `package` ("NTLM" or "Negotiate") to the proxy `host`, with `credentials` (user name and
-    /// password, the domain left empty as `NetworkCredential` leaves it) or, when `None`, the logged-on user's.
+    /// password, including `DOMAIN\user` or `user@domain`) or, when `None`, the logged-on user's credentials.
     pub(crate) fn new(package: &str, host: &str, credentials: Option<(&str, &str)>) -> Result<Self, String> {
         #[cfg(target_os = "windows")]
         {
@@ -91,7 +94,11 @@ impl NtAuth {
             let credentials = credentials.map(|(user, password)| (user, "", password));
             sspi::NtAuth::new(package, &format!("HTTP/{name}"), credentials).map(|inner| Self { inner })
         }
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(any(target_os = "linux", target_os = "macos"))]
+        {
+            unix_ntauth::NtAuth::new(package, host, credentials).map(|inner| Self { inner })
+        }
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         {
             let _ = (package, host, credentials);
             Err("NTLM and Negotiate are not spoken on this platform".into())
@@ -101,9 +108,9 @@ impl NtAuth {
     /// The next token for the proxy, given its last challenge token (empty to start): `Ok(None)` when there is
     /// nothing more to send.
     pub(crate) fn step(&mut self, challenge: &[u8]) -> Result<Option<Vec<u8>>, String> {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         return self.inner.step(challenge);
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         {
             let _ = challenge;
             Ok(None)
@@ -112,9 +119,9 @@ impl NtAuth {
 
     /// Whether the sign-in is finished on this side.
     pub(crate) fn is_complete(&self) -> bool {
-        #[cfg(target_os = "windows")]
+        #[cfg(any(target_os = "windows", target_os = "linux", target_os = "macos"))]
         return self.inner.is_complete();
-        #[cfg(not(target_os = "windows"))]
+        #[cfg(not(any(target_os = "windows", target_os = "linux", target_os = "macos")))]
         true
     }
 }
@@ -262,13 +269,14 @@ pub fn dpapi_unprotect_with_entropy(blob: &[u8], entropy: &[u8]) -> Result<Vec<u
 mod tests {
     use super::NtAuth;
 
-    /// NTLM and Negotiate go through SSPI on Windows; elsewhere they are not spoken (D265, D266) and a proxy's other
-    /// schemes are used.
+    /// NTLM and Negotiate are spoken on Windows (SSPI), Linux, and macOS (NTLMv2/SPNEGO + dynamic GSSAPI, #1638).
     #[test]
-    fn ntlm_and_negotiate_are_spoken_on_windows_only() {
-        assert_eq!(NtAuth::AVAILABLE, cfg!(target_os = "windows"));
-        if !NtAuth::AVAILABLE {
-            assert!(NtAuth::new("NTLM", "proxy.example", None).is_err());
+    fn ntlm_and_negotiate_are_spoken_on_desktop_platforms() {
+        assert_eq!(NtAuth::AVAILABLE, cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos")));
+        if NtAuth::AVAILABLE {
+            let secret = crate::crypto::random_alphanumeric(12);
+            assert!(NtAuth::new("NTLM", "proxy.example", Some(("user", &secret))).is_ok());
+            assert!(NtAuth::new("Negotiate", "proxy.example", Some(("user", &secret))).is_ok());
         }
     }
 }
