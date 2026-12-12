@@ -1101,6 +1101,40 @@ impl FlyoutMenu {
         device_height(&(self.source)(cx), self.style(), &Theme::get(cx).density, scale)
     }
 
+    /// The logical window size (rounded up to whole logical pixels) needed by a popup window holding this menu and
+    /// any currently open submenus, starting at `(0, 0)` (#1434).
+    pub fn popup_size(&self, scale: f32, cx: &App) -> gpui::Size<Pixels> {
+        let (w, h) = self.popup_extent(0.0, 0.0, scale, cx);
+        gpui::size(px(w.ceil().max(1.0)), px(h.ceil().max(1.0)))
+    }
+
+    fn popup_extent(&self, origin_x: f32, origin_y: f32, scale: f32, cx: &App) -> (f32, f32) {
+        let measured = self.size_at(scale, cx);
+        let device_h = self.device_height(scale, cx) / scale.max(0.1);
+        let own = (f32::from(measured.width), f32::from(measured.height).max(device_h));
+        let child = self.open_child.as_ref().map(|(index, child)| {
+            let row_y = self
+                .row_bounds
+                .borrow()
+                .get(*index)
+                .map(|r| {
+                    let top = self.bounds.get().map_or(0.0, |b| f32::from(b.origin.y));
+                    (f32::from(r.origin.y) - top).max(0.0)
+                })
+                .unwrap_or(0.0);
+            let child_x = (origin_x + own.0 - SUBMENU_OVERLAP).max(0.0);
+            let child_y = origin_y + row_y;
+            match child {
+                OpenSubmenu::Menu(m) => m.read(cx).popup_extent(child_x, child_y, scale, cx),
+                OpenSubmenu::Grid(g) => {
+                    let s = g.read(cx).size(cx);
+                    (child_x + f32::from(s.width), child_y + f32::from(s.height))
+                }
+            }
+        });
+        popup_extent_with_child((origin_x, origin_y), own, child)
+    }
+
     /// Whether the submenu of row `index` opens to the left: when it does not fit right of this menu (or this menu
     /// already opened to the left) and it fits on the left, in the window or, drawn past it, on the screen.
     fn submenu_opens_left(&self, index: usize, child: &OpenSubmenu, window: &Window, cx: &App) -> bool {
@@ -1134,6 +1168,17 @@ impl FlyoutMenu {
     pub fn contains(&self, point: gpui::Point<Pixels>, cx: &App) -> bool {
         self.bounds.get().is_some_and(|b| b.contains(&point))
             || matches!(&self.open_child, Some((_, OpenSubmenu::Menu(m))) if m.read(cx).contains(point, cx))
+    }
+}
+
+/// Bounding `(width, height)` for a menu at `origin` with size `own`, unioned with an optional open submenu's
+/// bounding `(max_x, max_y)`.
+fn popup_extent_with_child(origin: (f32, f32), own: (f32, f32), child: Option<(f32, f32)>) -> (f32, f32) {
+    let max_x = origin.0 + own.0;
+    let max_y = origin.1 + own.1;
+    match child {
+        Some((cx, cy)) => (max_x.max(cx), max_y.max(cy)),
+        None => (max_x, max_y),
     }
 }
 
@@ -2384,6 +2429,23 @@ mod tests {
             assert_eq!(dot_colors(&p, true, true), (p.accent_icon, Some(p.accent_foreground)));
             assert_eq!(dot_colors(&p, true, false), (disabled, None));
         }
+    }
+
+    #[test]
+    fn popup_extent_grows_for_open_submenus_and_rounds_up() {
+        // Single menu without submenu.
+        let single = popup_extent_with_child((0.0, 0.0), (180.4, 212.1), None);
+        assert_eq!(single, (180.4, 212.1));
+        // With an open submenu starting at row y=40, overlapping by SUBMENU_OVERLAP.
+        let child_x = 180.4 - SUBMENU_OVERLAP;
+        let child = popup_extent_with_child((child_x, 40.0), (150.0, 200.0), None);
+        let combined = popup_extent_with_child((0.0, 0.0), (180.4, 212.1), Some(child));
+        assert!((combined.0 - (180.4 + 150.0 - SUBMENU_OVERLAP)).abs() < 1e-4);
+        assert!((combined.1 - 240.0).abs() < 1e-4);
+        // A submenu shorter than the root leaves the height at the root's height.
+        let short_child = popup_extent_with_child((child_x, 20.0), (120.0, 80.0), None);
+        let combined_short = popup_extent_with_child((0.0, 0.0), (180.4, 212.1), Some(short_child));
+        assert!((combined_short.1 - 212.1).abs() < 1e-4);
     }
 
     #[test]
