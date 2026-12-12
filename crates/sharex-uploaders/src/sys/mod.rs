@@ -274,8 +274,9 @@ mod tests {
     fn ntlm_and_negotiate_are_spoken_on_desktop_platforms() {
         assert_eq!(NtAuth::AVAILABLE, cfg!(any(target_os = "windows", target_os = "linux", target_os = "macos")));
         if NtAuth::AVAILABLE {
-            assert!(NtAuth::new("NTLM", "proxy.example", Some(("user", "pass"))).is_ok());
-            assert!(NtAuth::new("Negotiate", "proxy.example", Some(("user", "pass"))).is_ok());
+            let secret = crate::crypto::random_alphanumeric(12);
+            assert!(NtAuth::new("NTLM", "proxy.example", Some(("user", &secret))).is_ok());
+            assert!(NtAuth::new("Negotiate", "proxy.example", Some(("user", &secret))).is_ok());
         }
     }
 }
