@@ -672,3 +672,163 @@ fn repair_refuses_ambiguous_swapped_or_edited_matches_and_keeps_existing_overrid
     assert!(!out.kept.is_empty());
     assert_eq!(h.hotkeys[idx].task_settings.route_overrides[0].instance_id.as_deref(), Some("mine"));
 }
+
+#[test]
+fn preview_migration_holds_no_inline_credentials() {
+    for (name, text) in UPLOADERS {
+        let (app, hotkeys, uploaders, _) = load(text);
+        let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, None);
+        let json = serde_json::to_string(&migrated.table).unwrap();
+        for (idx, secret) in FAKE_SECRETS.iter().enumerate() {
+            assert!(!json.contains(secret), "{name}: preview routes table leaked credential #{idx}");
+        }
+        assert!(migrated.table.instances.iter().all(|i| !has_inline_secrets(&i.settings)), "{name}");
+    }
+}
+
+#[test]
+fn oauth1_uploaders_migrate_and_seal_tokens_and_consumer_secrets() {
+    use sharex_uploaders::instance_secrets::try_apply_instance_to_config_with_secrets;
+    use sharex_uploaders::oauth::OAuthInfo;
+
+    let (app, hotkeys, mut uploaders, _) = load(UPLOADERS[0].1);
+    uploaders.flickr_oauth_info = Some(OAuthInfo {
+        consumer_key: "flickr-key".into(),
+        consumer_secret: "flickr-csec-1".into(),
+        consumer_private_key: "flickr-priv-1".into(),
+        auth_token: "flickr-atok-1".into(),
+        auth_secret: "flickr-asec-1".into(),
+        auth_verifier: "flickr-aver-1".into(),
+        user_token: "flickr-utok-1".into(),
+        user_secret: "flickr-usec-1".into(),
+        ..Default::default()
+    });
+    uploaders.photobucket_oauth_info = Some(OAuthInfo {
+        consumer_key: "pb-key".into(),
+        consumer_secret: "pb-csec-1".into(),
+        auth_token: "pb-atok-1".into(),
+        auth_secret: "pb-asec-1".into(),
+        user_token: "pb-utok-1".into(),
+        user_secret: "pb-usec-1".into(),
+        ..Default::default()
+    });
+
+    let oauth1_secrets = [
+        "flickr-csec-1",
+        "flickr-priv-1",
+        "flickr-atok-1",
+        "flickr-asec-1",
+        "flickr-aver-1",
+        "flickr-utok-1",
+        "flickr-usec-1",
+        "pb-csec-1",
+        "pb-atok-1",
+        "pb-asec-1",
+        "pb-utok-1",
+        "pb-usec-1",
+    ];
+
+    // Preview (no secret store) must not keep OAuth1 credentials inline.
+    let preview = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, None);
+    let preview_json = serde_json::to_string(&preview.table).unwrap();
+    for (idx, val) in oauth1_secrets.iter().enumerate() {
+        assert!(!preview_json.contains(val), "preview routes table leaked oauth1 value #{idx}");
+    }
+
+    // Real migration seals every OAuth1 credential into the store.
+    let store = MemorySecretStore::new();
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&store));
+    let json = serde_json::to_string(&migrated.table).unwrap();
+    for (idx, val) in oauth1_secrets.iter().enumerate() {
+        assert!(!json.contains(val), "migrated routes table leaked oauth1 value #{idx}");
+    }
+
+    let flickr = migrated.table.instances.iter().find(|i| i.uploader == "Flickr").expect("Flickr instance");
+    let photobucket = migrated.table.instances.iter().find(|i| i.uploader == "Photobucket").expect("Photobucket instance");
+    assert!(flickr.secret_ref.is_some());
+    assert!(photobucket.secret_ref.is_some());
+    assert!(!has_inline_secrets(&flickr.settings));
+    assert!(!has_inline_secrets(&photobucket.settings));
+
+    // Hydrating against a different legacy account uses only the sealed instance's credentials.
+    let mut other_base = UploadersConfig::default();
+    other_base.flickr_oauth_info = Some(OAuthInfo {
+        consumer_key: "other-key".into(),
+        consumer_secret: "other-csec".into(),
+        user_token: "other-utok".into(),
+        user_secret: "other-usec".into(),
+        ..Default::default()
+    });
+
+    let (hydrated_flickr, _) = try_apply_instance_to_config_with_secrets(&other_base, flickr, Some(&store)).unwrap();
+    let f_info = hydrated_flickr.flickr_oauth_info.as_ref().expect("hydrated FlickrOAuthInfo");
+    assert_eq!(f_info.consumer_key, "flickr-key");
+    assert_eq!(f_info.consumer_secret, "flickr-csec-1");
+    assert_eq!(f_info.consumer_private_key, "flickr-priv-1");
+    assert_eq!(f_info.auth_token, "flickr-atok-1");
+    assert_eq!(f_info.auth_secret, "flickr-asec-1");
+    assert_eq!(f_info.auth_verifier, "flickr-aver-1");
+    assert_eq!(f_info.user_token, "flickr-utok-1");
+    assert_eq!(f_info.user_secret, "flickr-usec-1");
+
+    let (hydrated_pb, _) = try_apply_instance_to_config_with_secrets(&UploadersConfig::default(), photobucket, Some(&store)).unwrap();
+    let pb_info = hydrated_pb.photobucket_oauth_info.as_ref().expect("hydrated PhotobucketOAuthInfo");
+    assert_eq!(pb_info.consumer_key, "pb-key");
+    assert_eq!(pb_info.consumer_secret, "pb-csec-1");
+    assert_eq!(pb_info.auth_token, "pb-atok-1");
+    assert_eq!(pb_info.auth_secret, "pb-asec-1");
+    assert_eq!(pb_info.user_token, "pb-utok-1");
+    assert_eq!(pb_info.user_secret, "pb-usec-1");
+
+    // Fails closed when the secret store is unavailable.
+    assert!(try_apply_instance_to_config_with_secrets(&other_base, flickr, None).is_err());
+    assert!(try_apply_instance_to_config_with_secrets(&other_base, photobucket, None).is_err());
+}
+
+#[test]
+fn oauth2_onedrive_box_youtube_migrate_and_seal_credentials() {
+    use sharex_uploaders::instance_secrets::try_apply_instance_to_config_with_secrets;
+    use sharex_uploaders::oauth::{OAuth2Info, OAuth2Token};
+
+    let (app, hotkeys, mut uploaders, _) = load(UPLOADERS[0].1);
+    let make_oauth2 = |prefix: &str| {
+        Some(OAuth2Info {
+            client_id: format!("{prefix}-cid"),
+            client_secret: format!("{prefix}-csec"),
+            token: Some(OAuth2Token {
+                access_token: format!("{prefix}-acc"),
+                refresh_token: format!("{prefix}-ref"),
+                ..Default::default()
+            }),
+            ..Default::default()
+        })
+    };
+    uploaders.onedrive_v2_oauth2_info = make_oauth2("od");
+    uploaders.box_oauth2_info = make_oauth2("bx");
+    uploaders.youtube_oauth2_info = make_oauth2("yt");
+
+    let store = MemorySecretStore::new();
+    let migrated = migrate_from_legacy_with_secrets(&app, &hotkeys, &uploaders, Some(&store));
+    let json = serde_json::to_string(&migrated.table).unwrap();
+    for marker in ["od-csec", "od-acc", "od-ref", "bx-csec", "bx-acc", "bx-ref", "yt-csec", "yt-acc", "yt-ref"] {
+        assert!(!json.contains(marker), "migrated table leaked oauth2 credential");
+    }
+
+    for (uploader, prefix) in [("OneDrive", "od"), ("Box", "bx"), ("YouTube", "yt")] {
+        let inst = migrated.table.instances.iter().find(|i| i.uploader == uploader).expect("seeded OAuth2 instance");
+        assert!(inst.secret_ref.is_some(), "{uploader} must have secret_ref");
+        assert!(!has_inline_secrets(&inst.settings), "{uploader} must not have inline secrets");
+        let (cfg, _) = try_apply_instance_to_config_with_secrets(&UploadersConfig::default(), inst, Some(&store)).unwrap();
+        let info = match uploader {
+            "OneDrive" => cfg.onedrive_v2_oauth2_info.as_ref().unwrap(),
+            "Box" => cfg.box_oauth2_info.as_ref().unwrap(),
+            "YouTube" => cfg.youtube_oauth2_info.as_ref().unwrap(),
+            _ => unreachable!(),
+        };
+        assert_eq!(info.client_id, format!("{prefix}-cid"));
+        assert_eq!(info.client_secret, format!("{prefix}-csec"));
+        let tok = info.token.as_ref().unwrap();
+        assert_eq!(tok.access_token, format!("{prefix}-acc"));
+        assert_eq!(tok.refresh_token, format!("{prefix}-ref"));
+    }
+}

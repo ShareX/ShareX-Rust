@@ -1153,12 +1153,15 @@ pub fn migrate_from_legacy_with_secrets(
             accepts,
             secret_ref: None,
         };
-        if let Some(store) = secrets
-            && let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, None)
-        {
-            // Never leave a credential in the instance when it could not be stored.
-            crate::instance_secrets::strip_secrets(&mut inst.settings);
-            report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
+        match secrets {
+            Some(store) => {
+                if let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, None) {
+                    // Never leave a credential in the instance when it could not be stored.
+                    crate::instance_secrets::strip_secrets(&mut inst.settings);
+                    report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
+                }
+            }
+            None => crate::instance_secrets::strip_secrets(&mut inst.settings),
         }
         let id = inst.id.clone();
         table.instances.push(inst);
@@ -1186,12 +1189,15 @@ pub fn migrate_from_legacy_with_secrets(
             accepts: PremadeFileType::ALL.to_vec(),
             secret_ref: None,
         };
-        if let Some(store) = secrets
-            && let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, None)
-        {
-            // Never leave a credential in the instance when it could not be stored.
-            crate::instance_secrets::strip_secrets(&mut inst.settings);
-            report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
+        match secrets {
+            Some(store) => {
+                if let Err(e) = crate::instance_secrets::seal_instance(store, &mut inst, None) {
+                    // Never leave a credential in the instance when it could not be stored.
+                    crate::instance_secrets::strip_secrets(&mut inst.settings);
+                    report.unmapped.push(format!("Credentials of '{name}' could not be stored securely: {e}"));
+                }
+            }
+            None => crate::instance_secrets::strip_secrets(&mut inst.settings),
         }
         let id = inst.id.clone();
         table.instances.push(inst);
@@ -1249,6 +1255,9 @@ pub fn migrate_from_legacy_with_secrets(
         "OneTimeSecret",
         "PrivateBin",
         "Dropbox",
+        "OneDrive",
+        "Box",
+        "YouTube",
         "GoogleDrive",
         "GoogleCloudStorage",
         "AmazonS3",
@@ -1291,6 +1300,9 @@ pub fn migrate_from_legacy_with_secrets(
                     && uploaders.private_bin_settings.custom_url != "https://privatebin.net/")
                     || !uploaders.private_bin_settings.paste_password.is_empty()
             }
+            "OneDrive" => uploaders.onedrive_v2_oauth2_info.is_some(),
+            "Box" => uploaders.box_oauth2_info.is_some(),
+            "YouTube" => uploaders.youtube_oauth2_info.is_some(),
             "GoogleDrive" => uploaders.google_drive_oauth2_info.is_some(),
             "GoogleCloudStorage" => uploaders.google_cloud_storage_oauth2_info.is_some() || !uploaders.google_cloud_storage_bucket.is_empty(),
             "AmazonS3" => uploaders.amazon_s3_settings.bucket.as_deref().is_some_and(|b| !b.is_empty()),
