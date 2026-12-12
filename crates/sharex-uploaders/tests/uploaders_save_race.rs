@@ -277,3 +277,92 @@ fn a_token_the_user_signed_out_of_is_not_taken_back_from_the_file() {
     let config = UploadersConfig::load(&path, None);
     assert!(config.box_oauth2_info.is_none(), "the account was signed in again by the file on disk");
 }
+
+#[test]
+fn ui_sign_out_keeping_client_object_with_no_token_is_not_resurrected_by_stale_copy() {
+    let (_paths, path) = folder("ui-sign-out");
+    let mut first = config_with_token("first");
+    first.save(&path, None).unwrap();
+
+    // The UI disconnects by keeping OAuth2Info with client credentials and Token: None.
+    let mut app = UploadersConfig::load(&path, None);
+    let mut command_line = UploadersConfig::load(&path, None);
+    app.legacy_secrets.forget_prefix("/BoxOAuth2Info/");
+    app.box_oauth2_info = Some(OAuth2Info::new("client-id", "client-secret"));
+    app.save(&path, None).unwrap();
+
+    // The stale CLI copy saves: the account stays signed out (Token: None) and keeps its client credentials.
+    command_line.save(&path, None).unwrap();
+
+    let config = UploadersConfig::load(&path, None);
+    let info = config.box_oauth2_info.expect("client object should remain");
+    assert_eq!(info.client_id, "client-id");
+    assert!(info.token.is_none(), "UI sign-out token was resurrected by stale copy");
+}
+
+#[test]
+fn ui_sign_in_adding_token_to_existing_client_object_is_kept_by_stale_copy() {
+    let (_paths, path) = folder("ui-sign-in");
+    // Start with a signed-out OAuth2Info object (client credentials present, Token: None).
+    let mut initial = UploadersConfig::default();
+    initial.box_oauth2_info = Some(OAuth2Info::new("client-id", "client-secret"));
+    initial.save(&path, None).unwrap();
+
+    let mut command_line = UploadersConfig::load(&path, None);
+    assert!(command_line.box_oauth2_info.as_ref().unwrap().token.is_none());
+
+    // The UI signs in, populating Token on the existing OAuth2Info object.
+    let mut app = UploadersConfig::load(&path, None);
+    app.box_oauth2_info.as_mut().unwrap().token = Some(OAuth2Token {
+        access_token: "ui-signed-in-token".into(),
+        refresh_token: "ui-refresh".into(),
+        expires_in: 3600,
+        ..Default::default()
+    });
+    app.save(&path, None).unwrap();
+    let app_id = token_id(&path);
+
+    // The stale CLI copy saves: the new Token from the UI is adopted and its secret store entry stays intact.
+    command_line.save(&path, None).unwrap();
+
+    if !sharex_uploaders::sys::HAS_DPAPI {
+        let app_id = app_id.expect("the token is kept in the secret store");
+        assert_eq!(
+            token_id(&path).expect("the token adopted from disk is kept in the secret store"),
+            app_id,
+            "the stale copy overwrote the secret store id"
+        );
+        assert!(store_holds(&app_id), "the secret store entry of the signed-in token is gone");
+    }
+    assert_eq!(token_in_file(&path), "ui-signed-in-token");
+}
+
+#[test]
+fn save_disk_merge_preserves_shared_refresh_coordinator() {
+    let (_paths, path) = folder("coordinator-survives-merge");
+    let mut first = config_with_token("first");
+    first.save(&path, None).unwrap();
+
+    let mut app = UploadersConfig::load(&path, None);
+    let mut command_line = UploadersConfig::load(&path, None);
+    let shared_coordinator = app.refresh_coordinator.clone();
+
+    // CLI updates the token on disk so app.save() performs a real disk merge.
+    set_token(&mut command_line, "second");
+    command_line.save(&path, None).unwrap();
+
+    app.save(&path, None).unwrap();
+
+    // Record a refresh on the cloned coordinator and verify app.refresh_coordinator still shares state.
+    let expected = OAuth2Token {
+        access_token: "coord-access".into(),
+        refresh_token: "coord-refresh".into(),
+        expires_in: 3600,
+        ..Default::default()
+    };
+    assert_eq!(shared_coordinator.refresh("r-shared", |_| Some(expected.clone())), Some(expected.clone()));
+    assert_eq!(
+        app.refresh_coordinator.refresh("r-shared", |_| panic!("coordinator state was clobbered by disk merge")),
+        Some(expected)
+    );
+}

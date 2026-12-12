@@ -431,6 +431,9 @@ pub struct LegacySecrets {
     /// The pointers of the values the user cleared (an edit, a sign-out, a removed account): they are not taken back
     /// from the file when another process wrote there in the meantime (#1817).
     cleared: Vec<String>,
+    /// The prefixes of values the user cleared via [`Self::forget_prefix`], remembered even when `entries` was
+    /// empty (e.g. plaintext / no secret store) (#1817).
+    cleared_prefixes: Vec<String>,
 }
 
 #[derive(Clone, PartialEq, Eq)]
@@ -538,7 +541,7 @@ impl LegacySecrets {
                 })
             })
             .collect();
-        Self { entries, entered: Vec::new(), retired: Vec::new(), cleared: Vec::new() }
+        Self { entries, entered: Vec::new(), retired: Vec::new(), cleared: Vec::new(), cleared_prefixes: Vec::new() }
     }
 
     /// Whether the loaded file had no encrypted value.
@@ -607,6 +610,9 @@ impl LegacySecrets {
         for pointer in dropped {
             self.clear_pointer(&pointer);
         }
+        if !prefix.is_empty() && !self.cleared_prefixes.iter().any(|p| p == prefix) {
+            self.cleared_prefixes.push(prefix.to_string());
+        }
     }
 
     /// Remembers that the value at `pointer` was cleared by the user, so that the merge with the file on disk does not
@@ -620,13 +626,19 @@ impl LegacySecrets {
     /// Whether the value at `pointer` was cleared by the user.
     fn is_cleared(&self, pointer: &str) -> bool {
         self.cleared.iter().any(|p| p == pointer)
+            || self.cleared_prefixes.iter().any(|prefix| pointer.starts_with(prefix))
     }
 
     /// Whether a value of the account at `key` was cleared by the user (a sign-out), so that the merge with the
     /// file on disk does not take the account back from there (#1817).
     fn is_cleared_under(&self, key: &str) -> bool {
         let path = format!("/{key}");
-        self.cleared.iter().any(|p| p == &path || p.starts_with(&format!("{path}/")))
+        let slash = format!("{path}/");
+        self.cleared.iter().any(|p| p == &path || p.starts_with(&slash))
+            || self.cleared_prefixes.iter().any(|prefix| {
+                let trimmed = prefix.trim_end_matches('/');
+                trimmed == path || prefix.starts_with(&slash) || slash.starts_with(prefix.as_str())
+            })
     }
 
     /// The entry of the value at `pointer`, when the file had one.
@@ -884,18 +896,28 @@ pub(crate) fn merge_disk_values(config: &mut UploadersConfig, disk: &Value) -> D
     let mut secrets = config.legacy_secrets.clone();
     // Whether the merge changed anything: the settings in memory are then the ones that are written.
     let mut changed = false;
-    // The accounts another process signed in to: this copy does not have them, so they are taken from the file on
-    // disk. A copy that signed out of an account does not take it back: the sign-out is remembered (#1817).
+    // The accounts another process signed in to: this copy does not have them (or has the account without a Token),
+    // so they are taken from `scan` (disk with protected blobs already emptied, so unreadable blobs never leak into
+    // memory; readable values are decrypted and adopted in the loop below). A copy that signed out of an account
+    // does not take it back: the sign-out is remembered (#1817).
     for key in OAUTH2_ACCOUNT_KEYS {
-        let Some(account) = disk.get(*key).filter(|value| value.is_object()) else {
+        let Some(account) = scan.get(*key).filter(|value| value.is_object()) else {
             continue;
         };
-        if normalized.get(*key).is_some_and(Value::is_object) {
-            // This copy has the account: what it holds is merged below.
-            continue;
-        }
         if secrets.is_cleared_under(key) {
             // The user signed out of the account: it stays signed out.
+            continue;
+        }
+        if let Some(local) = normalized.get_mut(*key).and_then(Value::as_object_mut) {
+            // This copy has the account object: if it has no Token (missing or null) and disk has an object Token,
+            // adopt the sanitized Token from `scan`; protected token fields are decrypted below.
+            let local_has_token = local.get("Token").is_some_and(Value::is_object);
+            if !local_has_token
+                && let Some(disk_token) = account.get("Token").filter(|v| v.is_object())
+            {
+                local.insert("Token".to_string(), disk_token.clone());
+                changed = true;
+            }
             continue;
         }
         if let Some(slot) = normalized.get_mut(*key) {
@@ -1016,21 +1038,41 @@ pub(crate) fn merge_disk_values(config: &mut UploadersConfig, disk: &Value) -> D
         }
     }
 
-    // The accounts the file on disk holds as signed out: this copy keeps them only when it changed the token itself.
+    // The accounts the file on disk holds as signed out (either `null` or an object whose `Token` is absent/null):
+    // this copy keeps them only when it changed the token itself.
     for key in OAUTH2_ACCOUNT_KEYS {
-        if !disk.get(*key).is_some_and(Value::is_null) {
+        let Some(disk_account) = disk.get(*key) else {
             continue;
-        }
+        };
         if !normalized.get(*key).is_some_and(Value::is_object) {
             continue;
         }
         if account_changed(&secrets, &normalized, key) {
             continue;
         }
-        if let Some(slot) = normalized.get_mut(*key) {
-            *slot = Value::Null;
+        if disk_account.is_null() {
+            if let Some(slot) = normalized.get_mut(*key) {
+                *slot = Value::Null;
+            }
+            let prefix = format!("/{key}/");
+            secrets.retire_where(|e| e.pointer.starts_with(&prefix));
+            secrets.entered.retain(|(p, _)| !p.starts_with(&prefix));
+            changed = true;
+        } else if let Some(disk_obj) = disk_account.as_object()
+            && disk_obj.get("Token").is_none_or(Value::is_null)
+            && normalized
+                .get(*key)
+                .and_then(Value::as_object)
+                .is_some_and(|local| local.get("Token").is_some_and(Value::is_object))
+        {
+            if let Some(local) = normalized.get_mut(*key).and_then(Value::as_object_mut) {
+                local.remove("Token");
+            }
+            let token_prefix = format!("/{key}/Token/");
+            secrets.retire_where(|e| e.pointer.starts_with(&token_prefix));
+            secrets.entered.retain(|(p, _)| !p.starts_with(&token_prefix));
+            changed = true;
         }
-        changed = true;
     }
 
     if !changed {
@@ -1039,6 +1081,7 @@ pub(crate) fn merge_disk_values(config: &mut UploadersConfig, disk: &Value) -> D
     }
     // The settings in memory are the ones that are written: what another process wrote is in them now.
     let task_text_format = config.task_text_format.clone();
+    let refresh_coordinator = config.refresh_coordinator.clone();
     // The PKCE verifier of an account that is signing in is not in the file: it is kept while the settings are merged.
     let proofs: Vec<Option<crate::oauth::OAuth2ProofKey>> = oauth2_accounts(config)
         .into_iter()
@@ -1049,6 +1092,7 @@ pub(crate) fn merge_disk_values(config: &mut UploadersConfig, disk: &Value) -> D
             *config = merged;
             config.legacy_secrets = secrets;
             config.task_text_format = task_text_format;
+            config.refresh_coordinator = refresh_coordinator;
             for (account, proof) in oauth2_accounts(config).into_iter().zip(proofs) {
                 if let Some(info) = account.as_mut() {
                     info.proof = proof;
@@ -2243,5 +2287,82 @@ mod tests {
         reloaded.ftp_selected_file = 2;
         assert_eq!(refusal(&reloaded, "FTP"), None);
         let _ = refreshed;
+    }
+
+    #[test]
+    fn merge_disk_values_preserves_refresh_coordinator() {
+        let mut config = UploadersConfig::default();
+        let before = config.refresh_coordinator.clone();
+
+        let mut disk_cfg = UploadersConfig::default();
+        let mut info = crate::oauth::OAuth2Info::new("box-cid", "box-sec");
+        info.token = Some(crate::oauth::OAuth2Token {
+            access_token: "disk-access".into(),
+            refresh_token: "disk-refresh".into(),
+            expires_in: 3600,
+            ..Default::default()
+        });
+        disk_cfg.box_oauth2_info = Some(info);
+        let disk = legacy_value(&disk_cfg).unwrap();
+
+        merge_disk_values(&mut config, &disk);
+        assert!(
+            config.refresh_coordinator.shares_state_with(&before),
+            "merge_disk_values must preserve the existing RefreshCoordinator Arc"
+        );
+        assert_eq!(config.box_oauth2_info.unwrap().token.unwrap().access_token, "disk-access");
+    }
+
+    #[test]
+    fn forget_prefix_remembers_cleared_prefix_when_entries_empty() {
+        let mut secrets = LegacySecrets::default();
+        assert!(secrets.is_empty());
+        secrets.forget_prefix("/BoxOAuth2Info/");
+        assert!(secrets.is_cleared("/BoxOAuth2Info/Token/access_token"));
+        assert!(secrets.is_cleared_under("BoxOAuth2Info"));
+        assert!(!secrets.is_cleared_under("DropboxOAuth2Info"));
+
+        // With empty entries (e.g. plaintext / no secret store), sign-out still blocks disk re-adoption.
+        let mut config = UploadersConfig {
+            box_oauth2_info: Some(crate::oauth::OAuth2Info::new("box-cid", "box-sec")),
+            legacy_secrets: secrets,
+            ..Default::default()
+        };
+        let mut disk_cfg = UploadersConfig::default();
+        let mut info = crate::oauth::OAuth2Info::new("box-cid", "box-sec");
+        info.token = Some(crate::oauth::OAuth2Token {
+            access_token: "stale-access".into(),
+            refresh_token: "stale-refresh".into(),
+            expires_in: 3600,
+            ..Default::default()
+        });
+        disk_cfg.box_oauth2_info = Some(info);
+        let disk = legacy_value(&disk_cfg).unwrap();
+
+        merge_disk_values(&mut config, &disk);
+        assert!(config.box_oauth2_info.unwrap().token.is_none(), "cleared prefix must prevent token resurrection");
+    }
+
+    #[test]
+    fn merge_disk_values_never_leaves_raw_protected_blob_when_unprotect_fails() {
+        let mut config = UploadersConfig {
+            box_oauth2_info: Some(crate::oauth::OAuth2Info::new("box-cid", "box-sec")),
+            ..Default::default()
+        };
+        let mut disk_cfg = UploadersConfig::default();
+        let mut info = crate::oauth::OAuth2Info::new("box-cid", "box-sec");
+        info.token = Some(crate::oauth::OAuth2Token {
+            access_token: format!("{STORE_PREFIX}missing-secret-id"),
+            refresh_token: format!("{PREFIX}unreadable-dpapi-blob"),
+            expires_in: 3600,
+            ..Default::default()
+        });
+        disk_cfg.box_oauth2_info = Some(info);
+        let disk = legacy_value(&disk_cfg).unwrap();
+
+        merge_disk_values(&mut config, &disk);
+        let token = config.box_oauth2_info.unwrap().token.unwrap();
+        assert!(!is_protected(&token.access_token), "raw store blob leaked into memory: {}", token.access_token);
+        assert!(!is_protected(&token.refresh_token), "raw DPAPI blob leaked into memory: {}", token.refresh_token);
     }
 }

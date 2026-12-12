@@ -25,9 +25,27 @@ pub fn lock_path(path: &Path) -> PathBuf {
     }
 }
 
-/// The locks this process holds: the file each one is taken on.
-static PROCESS: Mutex<Vec<(PathBuf, File)>> = Mutex::new(Vec::new());
+/// The canonical lock paths this process holds or is acquiring.
+static PROCESS: Mutex<Vec<PathBuf>> = Mutex::new(Vec::new());
 static PROCESS_RELEASED: Condvar = Condvar::new();
+
+/// Rolls back a `PROCESS` reservation if opening or locking the OS file fails or panics.
+struct Reservation<'a> {
+    canonical: &'a Path,
+    armed: bool,
+}
+
+impl Drop for Reservation<'_> {
+    fn drop(&mut self) {
+        if self.armed {
+            let mut process = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+            if let Some(at) = process.iter().position(|held| held == self.canonical) {
+                process.remove(at);
+            }
+            PROCESS_RELEASED.notify_all();
+        }
+    }
+}
 
 /// A lock this thread holds: the lock file as the path it was taken on gives it, and the path it resolves to.
 #[derive(Clone)]
@@ -69,6 +87,8 @@ pub struct FileLock {
     own: bool,
     /// The lock file this lock is on.
     held: Held,
+    /// The OS lock file handle, owned while `own` is true so unlock/close happen without holding `PROCESS`.
+    file: Option<File>,
     /// The lock is given up on the thread that took it: it cannot be sent to another one, where the thread that
     /// holds the lock is not the one that took it.
     _not_send: PhantomData<*const ()>,
@@ -86,20 +106,27 @@ impl FileLock {
         if HELD.with(|state| state.borrow().iter().any(|held| held.is(&lock_file, &canonical))) {
             let held = Held { path: lock_file, canonical };
             HELD.with(|state| state.borrow_mut().push(held.clone()));
-            return Ok(Self { own: false, held, _not_send: PhantomData });
+            return Ok(Self { own: false, held, file: None, _not_send: PhantomData });
         }
-        let mut process = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
-        // Another thread of this process holds the lock of this file: wait for it.
-        while process.iter().any(|(held, _)| held == &canonical) {
-            process = PROCESS_RELEASED.wait(process).unwrap_or_else(|e| e.into_inner());
+        // Reserve `canonical` in PROCESS and drop the mutex before blocking on the OS file lock so other threads
+        // locking unrelated files (or releasing locks) never stall on the global mutex.
+        {
+            let mut process = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+            // Another thread of this process holds the lock of this file: wait for it.
+            while process.iter().any(|held| held == &canonical) {
+                process = PROCESS_RELEASED.wait(process).unwrap_or_else(|e| e.into_inner());
+            }
+            process.push(canonical.clone());
         }
+        let mut reservation = Reservation { canonical: &canonical, armed: true };
         let file = open(&lock_file)?;
         // The lock of the operating system: another process holds it until it has written the file.
         platform::lock(&file)?;
-        process.push((canonical.clone(), file));
+        reservation.armed = false;
+        drop(reservation);
         let held = Held { path: lock_file, canonical };
         HELD.with(|state| state.borrow_mut().push(held.clone()));
-        Ok(Self { own: true, held, _not_send: PhantomData })
+        Ok(Self { own: true, held, file: Some(file), _not_send: PhantomData })
     }
 }
 
@@ -116,10 +143,13 @@ impl Drop for FileLock {
             return;
         }
         HELD.with(|state| state.borrow_mut().retain(|h| !h.is(&self.held.path, &self.held.canonical)));
-        let mut process = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(at) = process.iter().position(|(held, _)| held == &self.held.canonical) {
-            let (_, file) = process.remove(at);
+        if let Some(file) = self.file.take() {
             platform::unlock(&file);
+            drop(file);
+        }
+        let mut process = PROCESS.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(at) = process.iter().position(|held| held == &self.held.canonical) {
+            process.remove(at);
         }
         PROCESS_RELEASED.notify_all();
     }
@@ -146,8 +176,11 @@ fn canonical_path(path: &Path) -> PathBuf {
     if let Ok(canonical) = path.canonicalize() {
         return canonical;
     }
-    if let Some(dir) = path.parent()
-        && let Ok(canonical) = dir.canonicalize()
+    let dir = match path.parent() {
+        Some(dir) if !dir.as_os_str().is_empty() => dir,
+        _ => Path::new("."),
+    };
+    if let Ok(canonical) = dir.canonicalize()
         && let Some(name) = path.file_name()
     {
         return canonical.join(name);
@@ -173,11 +206,15 @@ mod platform {
     }
 
     pub fn lock(file: &File) -> io::Result<()> {
-        // An advisory lock: the other ShareX takes the same one.
-        if unsafe { flock(file.as_raw_fd(), LOCK_EX) } == 0 {
-            Ok(())
-        } else {
-            Err(io::Error::last_os_error())
+        // An advisory lock: the other ShareX takes the same one. Retry on EINTR.
+        loop {
+            if unsafe { flock(file.as_raw_fd(), LOCK_EX) } == 0 {
+                return Ok(());
+            }
+            let err = io::Error::last_os_error();
+            if err.kind() != io::ErrorKind::Interrupted {
+                return Err(err);
+            }
         }
     }
 
@@ -301,9 +338,34 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    #[test]
+    fn bare_relative_filename_acquires_reenters_and_releases_cleanly() {
+        let file = PathBuf::from(format!("sharex-uploaders-bare-lock-{}.json", std::process::id()));
+        let lock_file = lock_path(&file);
+        let _ = std::fs::remove_file(&lock_file);
+
+        let before = canonical_path(&lock_file);
+        {
+            let _lock = FileLock::acquire(&file).unwrap();
+            assert!(lock_file.exists(), "the lock file is created");
+            assert_eq!(canonical_path(&lock_file), before, "canonical path is stable before and after creation");
+            assert!(holds(&file), "the bare relative lock is recorded");
+            // Re-acquiring on the same thread must not self-deadlock.
+            let again = FileLock::acquire(&file).unwrap();
+            drop(again);
+            assert!(holds(&file), "the outer lock is still held");
+        }
+        assert!(!holds(&file), "the bare relative lock was not released");
+        // Re-acquiring after release must succeed without deadlocking.
+        let _reacquired = FileLock::acquire(&file).unwrap();
+        drop(_reacquired);
+        assert!(!holds(&file), "the reacquired bare relative lock was not released");
+        let _ = std::fs::remove_file(&lock_file);
+    }
+
     /// Whether this process holds the lock of `path`.
     fn holds(path: &Path) -> bool {
         let canonical = canonical_path(&lock_path(path));
-        PROCESS.lock().unwrap().iter().any(|(held, _)| held == &canonical)
+        PROCESS.lock().unwrap().iter().any(|held| held == &canonical)
     }
 }

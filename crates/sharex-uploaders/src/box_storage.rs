@@ -190,7 +190,18 @@ pub fn get_files(
     auth: &mut OAuth2Info,
     folder_id: &str,
 ) -> Option<BoxFileInfo> {
-    get_files_at(job, errors, auth, folder_id, API_BASE, TOKEN_URL)
+    get_files_with_coordinator(job, errors, auth, folder_id, None)
+}
+
+/// Lists items inside a Box folder (`Box.GetFilesAsync`), coordinating token refresh with concurrent uploads.
+pub fn get_files_with_coordinator(
+    job: &Job,
+    errors: &mut Vec<String>,
+    auth: &mut OAuth2Info,
+    folder_id: &str,
+    coordinator: Option<&RefreshCoordinator>,
+) -> Option<BoxFileInfo> {
+    get_files_at_with_coordinator(job, errors, auth, folder_id, API_BASE, TOKEN_URL, coordinator)
 }
 
 /// Lists items inside a Box folder against configurable API and token URLs, for tests.
@@ -202,7 +213,20 @@ pub fn get_files_at(
     api_base: &str,
     token_url: &str,
 ) -> Option<BoxFileInfo> {
-    let bearer = check_auth(job, errors, Some(auth), token_url, None)?;
+    get_files_at_with_coordinator(job, errors, auth, folder_id, api_base, token_url, None)
+}
+
+/// Lists items inside a Box folder against configurable API and token URLs with an optional [`RefreshCoordinator`].
+pub fn get_files_at_with_coordinator(
+    job: &Job,
+    errors: &mut Vec<String>,
+    auth: &mut OAuth2Info,
+    folder_id: &str,
+    api_base: &str,
+    token_url: &str,
+    coordinator: Option<&RefreshCoordinator>,
+) -> Option<BoxFileInfo> {
+    let bearer = check_auth(job, errors, Some(auth), token_url, coordinator)?;
     let id = if folder_id.is_empty() { "0" } else { folder_id };
     let endpoint = format!("{}/2.0/folders/{}/items", api_base.trim_end_matches('/'), url::url_encode(id, false));
     let resp = http::request(job, errors, Method::Get, &endpoint, &[bearer], Body::None)?;
@@ -583,6 +607,56 @@ mod tests {
         // Both uploads report the token they ended with, so the app can store it.
         assert_eq!(first.refreshed_oauth.as_ref().unwrap().token.refresh_token, "box-ref-2");
         assert_eq!(second.refreshed_oauth.as_ref().unwrap().token.refresh_token, "box-ref-2");
+    }
+
+    #[test]
+    fn box_get_files_shares_refresh_with_coordinator() {
+        let (base, recorded) = serve_sequence(vec![
+            ("200 OK", r#"{"access_token":"box-tok-2","refresh_token":"box-ref-2","expires_in":3600,"token_type":"bearer"}"#),
+            ("200 OK", r#"{"entries":[{"type":"folder","id":"99","name":"Shots"}]}"#),
+            ("200 OK", r#"{"entries":[{"type":"file","id":"file-1","name":"a.png","parent":{"type":"folder","id":"0","name":"All Files"}}]}"#),
+        ]);
+        let token_url = format!("{base}/token");
+        let expired = OAuth2Token {
+            access_token: "box-tok-1".into(),
+            refresh_token: "box-ref-1".into(),
+            expires_in: 3600,
+            expire_date: Some("2020-01-01T00:00:00Z".into()),
+            ..Default::default()
+        };
+        let auth_template = OAuth2Info { token: Some(expired), ..OAuth2Info::new("box-cid", "box-sec") };
+        let config = UploadersConfig {
+            box_oauth2_info: Some(auth_template.clone()),
+            box_share: false,
+            ..Default::default()
+        };
+
+        let mut get_files_auth = auth_template;
+        let mut errors = Vec::new();
+        let items = get_files_at_with_coordinator(
+            &Job::default(),
+            &mut errors,
+            &mut get_files_auth,
+            "0",
+            &base,
+            &token_url,
+            Some(&config.refresh_coordinator),
+        )
+        .unwrap();
+        assert!(errors.is_empty(), "{errors:?}");
+        assert_eq!(items.entries.len(), 1);
+        assert_eq!(get_files_auth.token.as_ref().unwrap().refresh_token, "box-ref-2");
+
+        // An upload starting with the same expired token reuses the refresh performed by get_files.
+        let res = upload_config_at(&Job::default(), &config, Arc::from(b"A".to_vec()), "a.png", &base, &base, &token_url);
+        assert!(res.is_success && res.errors.is_empty(), "{:?}", res.errors);
+        assert_eq!(res.refreshed_oauth.as_ref().unwrap().token.refresh_token, "box-ref-2");
+
+        let reqs = recorded.lock().unwrap();
+        assert_eq!(reqs.len(), 3, "the token is refreshed once across get_files and upload: {reqs:?}");
+        assert!(reqs[0].contains("box-ref-1"), "{}", reqs[0]);
+        assert!(reqs[1].contains("Bearer box-tok-2"), "{}", reqs[1]);
+        assert!(reqs[2].contains("Bearer box-tok-2"), "{}", reqs[2]);
     }
 
     #[test]
