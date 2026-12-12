@@ -104,7 +104,7 @@ async fn register_portal_app_id(conn: &ashpd::zbus::Connection) -> Option<String
     )
     .await
     .ok()?;
-    let empty: HashMap<&str, ashpd::zvariant::Value<'_>> = HashMap::new();
+    let empty: HashMap<&str, ashpd::zbus::Variant<'_>> = HashMap::new();
     for &candidate in PORTAL_APP_ID_CANDIDATES {
         match proxy.call::<_, _, ()>("Register", &(candidate, &empty)).await {
             Ok(()) => {
