@@ -887,9 +887,13 @@ fn load_image(path: &FsPath) -> Option<RgbaImage> {
     } else {
         image::metadata::Orientation::NoTransforms
     };
+    let icc_profile = decoder.icc_profile().ok().flatten();
     let mut decoded = image::DynamicImage::from_decoder(decoder).ok()?;
     decoded.apply_orientation(orientation);
-    let rgba = decoded.to_rgba8();
+    let mut rgba = decoded.into_rgba8();
+    if let Some(icc) = icc_profile {
+        sharex_imaging::convert_icc_to_srgb(&mut rgba, &icc);
+    }
     (rgba.width() > 0 && rgba.height() > 0).then_some(rgba)
 }
 

@@ -7,6 +7,8 @@ license.workspace = true
 
 [dependencies]
 image.workspace = true
+# Converting embedded ICC profiles to sRGB on decode. The same version `image` already builds, so no new code.
+moxcms = "0.8"
 tiny-skia.workspace = true
 sharex-render.workspace = true
 sharex-theme.workspace = true
