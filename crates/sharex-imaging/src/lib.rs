@@ -30,16 +30,74 @@ pub fn load_image(path: &Path) -> Result<RgbaImage> {
 }
 
 /// Decodes `reader` within the image crate's default limits (as `ImageReader::decode` does), turned as its EXIF
-/// orientation says when `rotate` is on.
+/// orientation says when `rotate` is on and converted to sRGB when the file carries an embedded ICC profile.
 pub fn decode_oriented<R: std::io::BufRead + std::io::Seek>(reader: image::ImageReader<R>, rotate: bool) -> image::ImageResult<RgbaImage> {
     use image::ImageDecoder;
     let mut decoder = reader.into_decoder()?;
     // `from_decoder` skips the allocation limit `decode` checks, so a tiny file claiming a huge size is refused here.
     image::Limits::default().reserve(decoder.total_bytes())?;
     let orientation = if rotate { decoder.orientation().unwrap_or(image::metadata::Orientation::NoTransforms) } else { image::metadata::Orientation::NoTransforms };
+    let icc_profile = decoder.icc_profile().ok().flatten();
     let mut image = image::DynamicImage::from_decoder(decoder)?;
     image.apply_orientation(orientation);
-    Ok(image.into_rgba8())
+    let mut rgba = image.into_rgba8();
+    if let Some(icc) = icc_profile {
+        convert_icc_to_srgb(&mut rgba, &icc);
+    }
+    Ok(rgba)
+}
+
+/// Converts `image`'s pixels from `icc_profile` to sRGB in place.
+///
+/// RGB and grayscale profiles are converted with `moxcms` while preserving alpha. Profiles that are empty,
+/// malformed, or in another color space (such as CMYK, which the image decoders already convert to RGB) are left
+/// untouched so decoding never fails on bad metadata.
+pub fn convert_icc_to_srgb(image: &mut RgbaImage, icc_profile: &[u8]) {
+    if icc_profile.is_empty() || image.as_raw().is_empty() {
+        return;
+    }
+    let Ok(src_profile) = moxcms::ColorProfile::new_from_slice(icc_profile) else {
+        return;
+    };
+    let dst_profile = moxcms::ColorProfile::new_srgb();
+    let options = moxcms::TransformOptions::default();
+    match src_profile.color_space {
+        moxcms::DataColorSpace::Rgb => {
+            let Ok(transform) = src_profile.create_transform_8bit(
+                moxcms::Layout::Rgba,
+                &dst_profile,
+                moxcms::Layout::Rgba,
+                options,
+            ) else {
+                return;
+            };
+            let mut dst = vec![0u8; image.as_raw().len()];
+            if transform.transform(image.as_raw(), &mut dst).is_ok() {
+                image.as_mut().copy_from_slice(&dst);
+            }
+        }
+        moxcms::DataColorSpace::Gray => {
+            let Ok(transform) = src_profile.create_transform_8bit(
+                moxcms::Layout::GrayAlpha,
+                &dst_profile,
+                moxcms::Layout::Rgba,
+                options,
+            ) else {
+                return;
+            };
+            let pixels = image.as_raw();
+            let mut gray_alpha = Vec::with_capacity((pixels.len() / 4) * 2);
+            for px in pixels.chunks_exact(4) {
+                gray_alpha.push(px[0]);
+                gray_alpha.push(px[3]);
+            }
+            let mut dst = vec![0u8; pixels.len()];
+            if transform.transform(&gray_alpha, &mut dst).is_ok() {
+                image.as_mut().copy_from_slice(&dst);
+            }
+        }
+        _ => {}
+    }
 }
 
 /// The format for a file extension, PNG when unknown.
@@ -167,5 +225,171 @@ mod tests {
         let read = |rotate| decode_oriented(image::ImageReader::new(std::io::Cursor::new(&jpeg)).with_guessed_format().unwrap(), rotate).unwrap();
         assert_eq!(read(true).dimensions(), (2, 4));
         assert_eq!(read(false).dimensions(), (4, 2));
+    }
+
+    fn expected_srgb_pixel(src_profile: &moxcms::ColorProfile, rgba: [u8; 4]) -> [u8; 4] {
+        let dst_profile = moxcms::ColorProfile::new_srgb();
+        let transform = src_profile
+            .create_transform_8bit(moxcms::Layout::Rgba, &dst_profile, moxcms::Layout::Rgba, moxcms::TransformOptions::default())
+            .unwrap();
+        let mut out = [0u8; 4];
+        transform.transform(&rgba, &mut out).unwrap();
+        out
+    }
+
+    fn decode_bytes(bytes: &[u8]) -> RgbaImage {
+        let reader = image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().unwrap();
+        decode_oriented(reader, true).unwrap()
+    }
+
+    #[test]
+    fn png_display_p3_icc_converts_to_srgb_and_round_trips() {
+        use image::ImageEncoder;
+        let p3 = moxcms::ColorProfile::new_display_p3();
+        let icc = p3.encode().unwrap();
+        // A saturated Display P3 pixel whose sRGB value differs visibly from its raw P3 bytes, with partial alpha.
+        let p3_pixel = [200u8, 100, 50, 180];
+        let expected = expected_srgb_pixel(&p3, p3_pixel);
+        assert_ne!(expected, p3_pixel, "Display P3 pixel should shift when converted to sRGB");
+
+        let img = RgbaImage::from_pixel(4, 4, image::Rgba(p3_pixel));
+        let mut png = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        encoder.set_icc_profile(icc).unwrap();
+        encoder.write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8).unwrap();
+
+        let decoded = decode_bytes(&png);
+        assert_eq!(decoded.get_pixel(1, 1).0, expected);
+
+        // Re-encoding as PNG keeps the converted sRGB pixels intact without colour shift.
+        let reencoded = encode(&decoded, ImageFormat::Png, 100).unwrap();
+        assert_eq!(decode_bytes(&reencoded).get_pixel(1, 1).0, expected);
+    }
+
+    #[test]
+    fn jpeg_display_p3_icc_converts_to_srgb_and_round_trips() {
+        use image::ImageEncoder;
+        let p3 = moxcms::ColorProfile::new_display_p3();
+        let icc = p3.encode().unwrap();
+        let p3_pixel = [200u8, 80, 40, 255];
+        let expected = expected_srgb_pixel(&p3, p3_pixel);
+        assert!((expected[0] as i16 - p3_pixel[0] as i16).abs() >= 8);
+
+        let rgb = image::RgbImage::from_pixel(16, 16, image::Rgb([p3_pixel[0], p3_pixel[1], p3_pixel[2]]));
+        let mut jpeg = Vec::new();
+        let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut jpeg, 100);
+        encoder.set_icc_profile(icc).unwrap();
+        encoder.write_image(rgb.as_raw(), rgb.width(), rgb.height(), image::ExtendedColorType::Rgb8).unwrap();
+
+        let decoded = decode_bytes(&jpeg);
+        let px = decoded.get_pixel(8, 8).0;
+        for c in 0..3 {
+            assert!((px[c] as i16 - expected[c] as i16).abs() <= 4, "channel {c}: got {}, expected {}", px[c], expected[c]);
+        }
+        assert_eq!(px[3], 255);
+
+        let reencoded = encode(&decoded, ImageFormat::Jpeg, 95).unwrap();
+        let px2 = decode_bytes(&reencoded).get_pixel(8, 8).0;
+        for c in 0..3 {
+            assert!((px2[c] as i16 - expected[c] as i16).abs() <= 6, "re-encoded channel {c}: got {}, expected {}", px2[c], expected[c]);
+        }
+    }
+
+    #[test]
+    fn webp_display_p3_icc_converts_to_srgb_and_round_trips() {
+        use image::ImageEncoder;
+        let p3 = moxcms::ColorProfile::new_display_p3();
+        let icc = p3.encode().unwrap();
+        let p3_pixel = [200u8, 100, 50, 140];
+        let expected = expected_srgb_pixel(&p3, p3_pixel);
+
+        let img = RgbaImage::from_pixel(4, 4, image::Rgba(p3_pixel));
+        let mut webp = Vec::new();
+        let mut encoder = image::codecs::webp::WebPEncoder::new_lossless(&mut webp);
+        encoder.set_icc_profile(icc).unwrap();
+        encoder.write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8).unwrap();
+
+        let decoded = decode_bytes(&webp);
+        assert_eq!(decoded.get_pixel(2, 2).0, expected);
+
+        let reencoded = encode(&decoded, ImageFormat::WebP, 100).unwrap();
+        assert_eq!(decode_bytes(&reencoded).get_pixel(2, 2).0, expected);
+    }
+
+    #[test]
+    fn adobe_rgb_icc_converts_to_srgb_via_load_image() {
+        use image::ImageEncoder;
+        let adobe = moxcms::ColorProfile::new_adobe_rgb();
+        let icc = adobe.encode().unwrap();
+        // Green differs markedly between Adobe RGB and sRGB.
+        let adobe_pixel = [40u8, 180, 60, 255];
+        let expected = expected_srgb_pixel(&adobe, adobe_pixel);
+        assert_ne!(expected, adobe_pixel);
+
+        let dir = std::env::temp_dir().join("sharex-imaging-icc-test");
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("adobe-rgb.png");
+        let img = RgbaImage::from_pixel(2, 2, image::Rgba(adobe_pixel));
+        let mut png = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        encoder.set_icc_profile(icc).unwrap();
+        encoder.write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8).unwrap();
+        std::fs::write(&path, &png).unwrap();
+
+        let loaded = load_image(&path).unwrap();
+        assert_eq!(loaded.get_pixel(0, 0).0, expected);
+    }
+
+    #[test]
+    fn srgb_icc_profile_preserves_pixels_without_shift() {
+        use image::ImageEncoder;
+        let icc = moxcms::ColorProfile::new_srgb().encode().unwrap();
+        let pixel = [123u8, 45, 210, 199];
+        let img = RgbaImage::from_pixel(2, 2, image::Rgba(pixel));
+        let mut png = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        encoder.set_icc_profile(icc).unwrap();
+        encoder.write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8).unwrap();
+
+        let decoded = decode_bytes(&png);
+        let px = decoded.get_pixel(0, 0).0;
+        for c in 0..3 {
+            assert!((px[c] as i16 - pixel[c] as i16).abs() <= 1, "channel {c}: got {}, expected {}", px[c], pixel[c]);
+        }
+        assert_eq!(px[3], pixel[3]);
+    }
+
+    #[test]
+    fn grayscale_icc_profile_converts_to_srgb_preserving_alpha() {
+        use image::ImageEncoder;
+        // Linear grayscale (gamma 1.0): 128 (~0.5 linear) maps to ~187 in sRGB.
+        let gray_profile = moxcms::ColorProfile::new_gray_with_gamma(1.0);
+        let icc = gray_profile.encode().unwrap();
+        let gray_alpha = [128u8, 200u8];
+        let mut png = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        encoder.set_icc_profile(icc).unwrap();
+        encoder.write_image(&gray_alpha, 1, 1, image::ExtendedColorType::La8).unwrap();
+
+        let decoded = decode_bytes(&png);
+        let px = decoded.get_pixel(0, 0).0;
+        assert!(px[0] > 175 && px[0] < 195, "linear 0.5 gray should lift to ~187 in sRGB, got {}", px[0]);
+        assert_eq!(px[0], px[1]);
+        assert_eq!(px[1], px[2]);
+        assert_eq!(px[3], 200);
+    }
+
+    #[test]
+    fn malformed_icc_profile_does_not_fail_decode() {
+        use image::ImageEncoder;
+        let pixel = [90u8, 120, 150, 220];
+        let img = RgbaImage::from_pixel(2, 2, image::Rgba(pixel));
+        let mut png = Vec::new();
+        let mut encoder = image::codecs::png::PngEncoder::new(&mut png);
+        encoder.set_icc_profile(b"not-a-valid-icc-profile".to_vec()).unwrap();
+        encoder.write_image(img.as_raw(), img.width(), img.height(), image::ExtendedColorType::Rgba8).unwrap();
+
+        let decoded = decode_bytes(&png);
+        assert_eq!(decoded.get_pixel(0, 0).0, pixel);
     }
 }

@@ -99,7 +99,7 @@ pub fn load_image(file_path: &Path) -> Option<RgbaImage> {
         .ok()?
         .with_guessed_format()
         .ok()?;
-    Some(reader.decode().ok()?.to_rgba8())
+    sharex_imaging::decode_oriented(reader, false).ok()
 }
 
 /// `ResizeToSquare`'s rectangle arithmetic: where the scaled source lands on the `size` x `size`
