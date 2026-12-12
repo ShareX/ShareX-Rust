@@ -70,6 +70,13 @@ objc2-app-kit = { version = "0.3.2", default-features = false, features = [
     "block2",
     "objc2-uniform-type-identifiers",
     "NSApplication",
+    # Dragging files out to other apps (`sys/macos_drag.rs`, #422).
+    "NSDragging",
+    "NSDraggingItem",
+    "NSDraggingSession",
+    "NSImage",
+    "NSPasteboard",
+    "NSWorkspace",
     # The current key event's key code, for the numeric keypad (`sys/macos_keypad.rs`).
     "NSEvent",
     # `NSWindowOrderingMode`, to keep a dialog above its owner as its child window (`sys/macos_window.rs`).
