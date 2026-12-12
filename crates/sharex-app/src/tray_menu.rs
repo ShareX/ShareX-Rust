@@ -24,7 +24,7 @@ use gpui::{
     WindowBounds, WindowHandle, WindowKind, WindowOptions,
 };
 use sharex_ui::flyout::{dismiss_layer, FlyoutEntry, FlyoutMenu};
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
@@ -33,6 +33,14 @@ use std::time::{Duration, Instant};
 /// event, and the compositor drops it a little later (the wait the screen color picker has too).
 const MENU_GONE: Duration = Duration::from_millis(150);
 
+/// A parent window and window-local position to anchor a context menu to on Wayland (#1434).
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct MenuAnchor {
+    pub parent: gpui::AnyWindowHandle,
+    pub position: Point<Pixels>,
+    pub scale: f32,
+}
+
 /// How the menu's window is made and what becomes of it when the menu closes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum MenuWindow {
@@ -40,15 +48,27 @@ enum MenuWindow {
     Fresh,
     /// Wayland with layer-shell: like [`MenuWindow::Fresh`], over the whole output, the menu at the pointer.
     Overlay,
+    /// Wayland with a parent surface: a grabbing `xdg_popup` anchored to the parent (#1434).
+    Anchored,
 }
 
 impl MenuWindow {
-    fn of(os: &str, wayland: bool, layer_shell_refused: bool) -> Self {
-        if os == "linux" && wayland && !layer_shell_refused { Self::Overlay } else { Self::Fresh }
+    fn of(os: &str, wayland: bool, layer_shell_refused: bool, has_anchor: bool) -> Self {
+        if os == "linux" && wayland {
+            if has_anchor {
+                Self::Anchored
+            } else if !layer_shell_refused {
+                Self::Overlay
+            } else {
+                Self::Fresh
+            }
+        } else {
+            Self::Fresh
+        }
     }
 
-    fn current() -> Self {
-        Self::of(std::env::consts::OS, wayland_session(), LAYER_SHELL_REFUSED.load(Ordering::Relaxed))
+    fn current(has_anchor: bool) -> Self {
+        Self::of(std::env::consts::OS, wayland_session(), LAYER_SHELL_REFUSED.load(Ordering::Relaxed), has_anchor)
     }
 }
 
@@ -68,6 +88,12 @@ struct TrayMenuWindow {
     /// An overlay that has not reported the pointer yet: the menu is not drawn until [`TrayMenuWindow::position`] is
     /// the pointer, or the wait for it ends.
     awaiting_pointer: bool,
+    /// Whether this window is a Wayland `xdg_popup` sized to the menu itself (#1434).
+    anchored: bool,
+    /// The last logical size requested for an anchored popup (resized as submenus open/close).
+    popup_size: Rc<Cell<gpui::Size<Pixels>>>,
+    /// The last Wayland input region set on an anchored popup (used when a submenu opens).
+    input_panels: Rc<RefCell<Option<Vec<Bounds<Pixels>>>>>,
     focus: gpui::FocusHandle,
     /// The region the window was last cut to (Windows, X11).
     shown: Rc<RefCell<Option<ShownRegion>>>,
@@ -113,6 +139,21 @@ impl Render for TrayMenuWindow {
             // A surface that appears under the pointer reports it as a move.
             return root.on_mouse_move(cx.listener(|this, e: &MouseMoveEvent, _, cx| this.place_menu(Some(e.position), cx)));
         }
+        if self.anchored {
+            let size_cell = self.popup_size.clone();
+            let input_panels = self.input_panels.clone();
+            let resize_menu = menu.clone();
+            return root
+                .flex()
+                .flex_col()
+                .items_start()
+                .child(menu)
+                .child(
+                    gpui::canvas(|_, _, _| {}, move |_, _, window, cx| sync_anchored_popup(&resize_menu, &size_cell, &input_panels, window, cx))
+                        .absolute()
+                        .size_0(),
+                );
+        }
         let shown = self.shown.clone();
         let shape_menu = menu.clone();
         root.child(dismiss_layer(sharex_ui::dismiss::Kind::ContextMenu, |_, cx| close(cx)))
@@ -122,6 +163,29 @@ impl Render for TrayMenuWindow {
             )
             // Painted after every level of the menu was laid out in this frame (deferred draws are laid out first).
             .child(gpui::canvas(|_, _, _| {}, move |_, _, window, cx| show_only_menu(&shape_menu, &shown, window, cx)).absolute().size_0())
+    }
+}
+
+/// Keeps an anchored Wayland popup sized to the menu and any open submenus, and cuts its input region to the open
+/// panels when a submenu creates transparent space around the root panel (#1434).
+fn sync_anchored_popup(
+    menu: &Entity<FlyoutMenu>,
+    last_size: &Cell<gpui::Size<Pixels>>,
+    last_input: &RefCell<Option<Vec<Bounds<Pixels>>>>,
+    window: &mut Window,
+    cx: &mut App,
+) {
+    let scale = window.scale_factor();
+    let needed = menu.read(cx).popup_size(scale, cx);
+    if needed != last_size.get() {
+        last_size.set(needed);
+        window.defer(cx, move |window, _| window.resize(needed));
+    }
+    let panels = menu.read(cx).panels(scale, cx);
+    let region = (panels.len() > 1).then(|| panels.into_iter().map(|p| p.bounds).collect::<Vec<_>>());
+    if *last_input.borrow() != region {
+        window.set_input_region(region.as_deref());
+        *last_input.borrow_mut() = region;
     }
 }
 
@@ -194,7 +258,29 @@ pub fn close(cx: &mut App) {
     cx.defer(|cx| cx.defer(close_now));
 }
 
+/// Closes the `opened`th menu unless a newer menu has replaced it.
+fn close_if_opened(opened: u64, cx: &mut App) {
+    cx.defer(move |cx| {
+        cx.defer(move |cx| {
+            if cx.default_global::<TrayMenuGlobal>().opened == opened {
+                close_now(cx);
+            }
+        });
+    });
+}
+
+/// Cleans up global state when the compositor closes an anchored popup directly (Wayland `xdg_popup.popup_done`).
+fn on_window_released(opened: u64, cx: &mut App) {
+    let global = cx.default_global::<TrayMenuGlobal>();
+    if global.opened == opened {
+        global.open = false;
+        global.window = None;
+        sharex_ui::dismiss::clear_window_mouse_down_hook(cx);
+    }
+}
+
 fn close_now(cx: &mut App) {
+    sharex_ui::dismiss::clear_window_mouse_down_hook(cx);
     let global = cx.default_global::<TrayMenuGlobal>();
     if !std::mem::take(&mut global.open) {
         return;
@@ -274,17 +360,32 @@ pub(crate) fn is_open(cx: &mut App) -> bool {
 }
 
 /// Creates the menu window over `bounds`, the menu to open at `at` in it, once GPUI has opened it.
-async fn create_window(bounds: Bounds<Pixels>, at: Point<Pixels>, display: Option<DisplayId>, cx: &mut gpui::AsyncApp) -> Option<WindowHandle<TrayMenuWindow>> {
-    let mut how = MenuWindow::current();
-    let mut result = cx.update(|cx| open_menu_window(how, bounds, at, display, cx)).await;
+async fn create_window(
+    bounds: Bounds<Pixels>,
+    at: Point<Pixels>,
+    display: Option<DisplayId>,
+    anchor: Option<MenuAnchor>,
+    popup_size: gpui::Size<Pixels>,
+    opened: u64,
+    cx: &mut gpui::AsyncApp,
+) -> Option<(WindowHandle<TrayMenuWindow>, MenuWindow)> {
+    let mut how = MenuWindow::current(anchor.is_some());
+    let window_bounds = if how == MenuWindow::Anchored { Bounds::new(point(px(0.0), px(0.0)), popup_size) } else { bounds };
+    let window_display = if how == MenuWindow::Anchored { None } else { display };
+    let mut result = cx.update(|cx| open_menu_window(how, window_bounds, at, window_display, anchor, opened, cx)).await;
+    if how == MenuWindow::Anchored && result.is_err() {
+        log::warn!("anchored popup menu failed, falling back to non-anchored window");
+        how = MenuWindow::current(false);
+        result = cx.update(|cx| open_menu_window(how, bounds, at, display, None, opened, cx)).await;
+    }
     if how == MenuWindow::Overlay && result.as_ref().is_err_and(sharex_region::overlay::layer_shell_unsupported) {
         log::warn!("the compositor has no layer-shell; menus open in a popup window from now on");
         LAYER_SHELL_REFUSED.store(true, Ordering::Relaxed);
         how = MenuWindow::Fresh;
-        result = cx.update(|cx| open_menu_window(how, bounds, at, display, cx)).await;
+        result = cx.update(|cx| open_menu_window(how, bounds, at, display, None, opened, cx)).await;
     }
     match result {
-        Ok(handle) => Some(handle),
+        Ok(handle) => Some((handle, how)),
         Err(e) => {
             log::error!("creating the tray menu window failed: {e:#}");
             None
@@ -292,32 +393,64 @@ async fn create_window(bounds: Bounds<Pixels>, at: Point<Pixels>, display: Optio
     }
 }
 
-#[cfg(target_os = "linux")]
-fn window_kind(how: MenuWindow) -> WindowKind {
-    use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
-    if how != MenuWindow::Overlay {
-        return WindowKind::PopUp;
+/// Wayland `xdg_popup` options for a context menu anchored to `parent` at `position` (#1434).
+fn anchored_popup_options(parent: gpui::AnyWindowHandle, position: Point<Pixels>) -> gpui::popup::PopupOptions {
+    use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity, PopupOptions};
+    PopupOptions {
+        parent,
+        anchor_rect: Bounds::new(position, size(px(1.0), px(1.0))),
+        anchor: PopupAnchor::TopLeft,
+        gravity: PopupGravity::BottomRight,
+        constraint_adjustment: PopupConstraintAdjustment::FLIP_X
+            | PopupConstraintAdjustment::FLIP_Y
+            | PopupConstraintAdjustment::SLIDE_X
+            | PopupConstraintAdjustment::SLIDE_Y,
+        offset: point(px(0.0), px(0.0)),
+        grab: true,
     }
-    WindowKind::LayerShell(LayerShellOptions {
-        namespace: "sharex-menu".into(),
-        layer: Layer::Overlay,
-        anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
-        // Over panels too, so a click on one closes the menu.
-        exclusive_zone: Some(px(-1.0)),
-        exclusive_edge: None,
-        margin: None,
-        // For Escape.
-        keyboard_interactivity: KeyboardInteractivity::Exclusive,
-    })
+}
+
+#[cfg(target_os = "linux")]
+fn window_kind(how: MenuWindow, anchor: Option<MenuAnchor>) -> WindowKind {
+    use gpui::layer_shell::{Anchor, KeyboardInteractivity, Layer, LayerShellOptions};
+    match how {
+        MenuWindow::Anchored => match anchor {
+            Some(a) => WindowKind::AnchoredPopup(anchored_popup_options(a.parent, a.position)),
+            None => WindowKind::PopUp,
+        },
+        MenuWindow::Overlay => WindowKind::LayerShell(LayerShellOptions {
+            namespace: "sharex-menu".into(),
+            layer: Layer::Overlay,
+            anchor: Anchor::TOP | Anchor::BOTTOM | Anchor::LEFT | Anchor::RIGHT,
+            // Over panels too, so a click on one closes the menu.
+            exclusive_zone: Some(px(-1.0)),
+            exclusive_edge: None,
+            margin: None,
+            // For Escape.
+            keyboard_interactivity: KeyboardInteractivity::Exclusive,
+        }),
+        MenuWindow::Fresh => WindowKind::PopUp,
+    }
 }
 
 /// `WindowKind::LayerShell` only exists in GPUI on Linux.
 #[cfg(not(target_os = "linux"))]
-fn window_kind(_how: MenuWindow) -> WindowKind {
-    WindowKind::PopUp
+fn window_kind(how: MenuWindow, anchor: Option<MenuAnchor>) -> WindowKind {
+    match (how, anchor) {
+        (MenuWindow::Anchored, Some(a)) => WindowKind::AnchoredPopup(anchored_popup_options(a.parent, a.position)),
+        _ => WindowKind::PopUp,
+    }
 }
 
-fn open_menu_window(how: MenuWindow, bounds: Bounds<Pixels>, at: Point<Pixels>, display: Option<DisplayId>, cx: &mut App) -> gpui::Task<anyhow::Result<WindowHandle<TrayMenuWindow>>> {
+fn open_menu_window(
+    how: MenuWindow,
+    bounds: Bounds<Pixels>,
+    at: Point<Pixels>,
+    display: Option<DisplayId>,
+    anchor: Option<MenuAnchor>,
+    opened: u64,
+    cx: &mut App,
+) -> gpui::Task<anyhow::Result<WindowHandle<TrayMenuWindow>>> {
     if how == MenuWindow::Fresh {
         // X11: only the pixel under the pointer shows until the menu is drawn and the window cut to it
         // ([`show_only_menu`]).
@@ -329,7 +462,7 @@ fn open_menu_window(how: MenuWindow, bounds: Bounds<Pixels>, at: Point<Pixels>, 
         titlebar: None,
         focus: true,
         show: true,
-        kind: window_kind(how),
+        kind: window_kind(how, anchor),
         is_movable: false,
         is_resizable: false,
         is_minimizable: false,
@@ -341,6 +474,7 @@ fn open_menu_window(how: MenuWindow, bounds: Bounds<Pixels>, at: Point<Pixels>, 
         // A plain popup: no Windows frame or border around the transparent window.
         crate::platform::make_menu_popup(window, false, None, cx);
         cx.new(|cx| {
+            cx.on_release(move |_, cx| on_window_released(opened, cx)).detach();
             let activation = cx.observe_window_activation(window, |_, window, cx| {
                 // Only the window of the open menu closes it: one removed for the next menu does not.
                 let this = window.window_handle().window_id();
@@ -356,6 +490,9 @@ fn open_menu_window(how: MenuWindow, bounds: Bounds<Pixels>, at: Point<Pixels>, 
                 menu: None,
                 position: point(px(0.0), px(0.0)),
                 awaiting_pointer,
+                anchored: how == MenuWindow::Anchored,
+                popup_size: Rc::new(Cell::new(bounds.size)),
+                input_panels: Default::default(),
                 focus: cx.focus_handle(),
                 shown: Default::default(),
                 _activation: activation,
@@ -428,7 +565,7 @@ pub fn show(physical: (i32, i32), cx: &mut App) {
     }
     let menu = cx.new(|_| FlyoutMenu::new("tray-menu", crate::menus::tray_menu, |_, cx| close_for_item(cx)).to_window_edges());
     let Some(place) = place_at(physical) else { return };
-    open_menu(place, menu.clone(), cx);
+    open_menu(place, None, menu.clone(), cx);
     // `TrayAutoExpandCaptureMenu`: the first item's submenu (Capture) opens with the menu.
     if crate::state::AppState::get(cx).config.tray_auto_expand_capture_menu
         && let Some(index) = first_item(&crate::menus::tray_menu(cx))
@@ -448,13 +585,21 @@ fn first_item(entries: &[FlyoutEntry]) -> Option<usize> {
 pub fn show_context_menu(
     physical: Option<(i32, i32)>,
     fallback: Option<(Bounds<Pixels>, Point<Pixels>)>,
+    anchor: Option<MenuAnchor>,
     source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static,
     cx: &mut App,
 ) {
-    let place = physical.and_then(place_at).or_else(|| fallback.map(|(bounds, local)| (bounds, local, None)));
-    let menu = cx.new(|_| FlyoutMenu::context("context-menu", source, |_, cx| close_for_item(cx)).to_window_edges());
+    let place = physical
+        .and_then(place_at)
+        .or_else(|| fallback.map(|(bounds, local)| (bounds, local, None)))
+        .or_else(|| anchor.map(|a| (Bounds::new(point(px(0.0), px(0.0)), size(px(1.0), px(1.0))), a.position, None)));
+    let anchored = MenuWindow::current(anchor.is_some()) == MenuWindow::Anchored;
+    let menu = cx.new(|_| {
+        let m = FlyoutMenu::context("context-menu", source, |_, cx| close_for_item(cx)).to_window_edges();
+        if anchored { m.in_own_window() } else { m }
+    });
     if let Some(place) = place {
-        open_menu(place, menu, cx);
+        open_menu(place, anchor, menu, cx);
     }
 }
 
@@ -464,7 +609,7 @@ pub fn show_context_menu(
 pub fn show_tray_icon_menu(physical: (i32, i32), source: impl Fn(&App) -> Vec<FlyoutEntry> + 'static, cx: &mut App) {
     let menu = cx.new(|_| FlyoutMenu::menu_flyout("tray-icon-menu", source, |_, cx| close_for_item(cx)).to_window_edges());
     if let Some(place) = place_at(physical) {
-        open_menu(place, menu, cx);
+        open_menu(place, None, menu, cx);
     }
 }
 
@@ -502,13 +647,15 @@ fn work_area_place(physical: (i32, i32), bounds: crate::sys::DesktopRect, logica
     (Bounds::new(origin, size(px(to_logical(work.2)), px(to_logical(work.3)))), local, Some(work))
 }
 
-fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>, cx: &mut App) {
+fn open_menu((bounds, local, physical_rect): MenuPlace, anchor: Option<MenuAnchor>, menu: Entity<FlyoutMenu>, cx: &mut App) {
     // A menu still open goes, and the new one gets a window at its own place.
+    sharex_ui::dismiss::clear_window_mouse_down_hook(cx);
     if let Some(old) = cx.default_global::<TrayMenuGlobal>().window.take() {
         let _ = old.update(cx, |_, window, _| window.remove_window());
     }
     // A caller that gave a display's bounds gets the window on that display; otherwise the system chooses.
     let display = physical_rect.is_none().then(|| cx.displays().into_iter().find(|d| d.bounds() == bounds).map(|d| d.id())).flatten();
+    let popup_size = if MenuWindow::current(anchor.is_some()) == MenuWindow::Anchored { anchor.map_or(bounds.size, |a| menu.read(cx).popup_size(a.scale, cx)) } else { bounds.size };
     // The menu counts as open from now on, while its window opens, so the next toggle closes it rather than opening a
     // second one.
     let global = cx.default_global::<TrayMenuGlobal>();
@@ -518,18 +665,24 @@ fn open_menu((bounds, local, physical_rect): MenuPlace, menu: Entity<FlyoutMenu>
     global.opened += 1;
     let opened = global.opened;
     cx.spawn(async move |cx| {
-        let handle = create_window(bounds, local, display, cx).await;
-        cx.update(|cx| show_in_window(handle, opened, menu, (bounds, local, physical_rect), cx));
+        let created = create_window(bounds, local, display, anchor, popup_size, opened, cx).await;
+        cx.update(|cx| show_in_window(created, opened, menu, (bounds, local, physical_rect), cx));
     })
     .detach();
 }
 
 /// Shows the `opened`th menu in its new window, or removes the window when the menu was closed, or another opened,
 /// while the window was opening.
-fn show_in_window(handle: Option<WindowHandle<TrayMenuWindow>>, opened: u64, menu: Entity<FlyoutMenu>, (bounds, local, physical_rect): MenuPlace, cx: &mut App) {
+fn show_in_window(
+    created: Option<(WindowHandle<TrayMenuWindow>, MenuWindow)>,
+    opened: u64,
+    menu: Entity<FlyoutMenu>,
+    (bounds, local, physical_rect): MenuPlace,
+    cx: &mut App,
+) {
     let global = cx.default_global::<TrayMenuGlobal>();
     let current = global.open && global.opened == opened;
-    let Some(handle) = handle else {
+    let Some((handle, how)) = created else {
         if current {
             global.open = false;
         }
@@ -547,7 +700,7 @@ fn show_in_window(handle: Option<WindowHandle<TrayMenuWindow>>, opened: u64, men
         // Over the monitor under the pointer, in front, with the keyboard focus for Escape; without desktop pixels,
         // where it is. On Windows that happens after this event (below).
         let native = crate::platform::native_handle(window);
-        if native == 0 {
+        if native == 0 && how != MenuWindow::Anchored {
             match physical_rect {
                 Some(rect) => crate::platform::show_popup(window, rect, cx),
                 None => {
@@ -567,6 +720,20 @@ fn show_in_window(handle: Option<WindowHandle<TrayMenuWindow>>, opened: u64, men
         global.open = false;
         return;
     };
+    if how == MenuWindow::Anchored {
+        // Wayland `xdg_popup.grab` dismisses on presses to other apps (`popup_done`), while presses on ShareX's
+        // own windows reach those windows directly; close this menu without consuming the press (#1434).
+        let menu_id = handle.window_id();
+        sharex_ui::dismiss::set_window_mouse_down_hook(
+            move |clicked: gpui::AnyWindowHandle, cx: &mut App| {
+                if clicked.window_id() != menu_id {
+                    close_if_opened(opened, cx);
+                }
+            },
+            cx,
+        );
+        return;
+    }
     if native != 0 {
         // Moving the window onto another monitor waits until this event is done (`sys::show_popup_at`), and is
         // skipped when the menu was closed meanwhile.
@@ -671,11 +838,35 @@ mod tests {
 
     #[test]
     fn each_menu_gets_a_window_of_its_own() {
-        assert_eq!(MenuWindow::of("windows", false, false), MenuWindow::Fresh);
-        assert_eq!(MenuWindow::of("linux", true, false), MenuWindow::Overlay);
-        assert_eq!(MenuWindow::of("linux", true, true), MenuWindow::Fresh);
-        assert_eq!(MenuWindow::of("linux", false, false), MenuWindow::Fresh);
-        assert_eq!(MenuWindow::of("macos", false, false), MenuWindow::Fresh);
+        assert_eq!(MenuWindow::of("windows", false, false, false), MenuWindow::Fresh);
+        assert_eq!(MenuWindow::of("windows", false, false, true), MenuWindow::Fresh);
+        assert_eq!(MenuWindow::of("linux", true, false, false), MenuWindow::Overlay);
+        assert_eq!(MenuWindow::of("linux", true, true, false), MenuWindow::Fresh);
+        assert_eq!(MenuWindow::of("linux", true, false, true), MenuWindow::Anchored);
+        assert_eq!(MenuWindow::of("linux", true, true, true), MenuWindow::Anchored);
+        assert_eq!(MenuWindow::of("linux", false, false, false), MenuWindow::Fresh);
+        assert_eq!(MenuWindow::of("linux", false, false, true), MenuWindow::Fresh);
+        assert_eq!(MenuWindow::of("macos", false, false, false), MenuWindow::Fresh);
+        assert_eq!(MenuWindow::of("macos", false, false, true), MenuWindow::Fresh);
+    }
+
+    #[test]
+    fn wayland_context_menu_popup_grabs_and_flips_at_the_pointer() {
+        use gpui::popup::{PopupAnchor, PopupConstraintAdjustment, PopupGravity};
+        let parent: gpui::AnyWindowHandle = gpui::WindowHandle::<TrayMenuWindow>::new(gpui::WindowId::from(1u64)).into();
+        let opts = anchored_popup_options(parent, point(px(42.0), px(18.0)));
+        assert_eq!(opts.parent, parent);
+        assert_eq!(opts.anchor_rect, Bounds::new(point(px(42.0), px(18.0)), size(px(1.0), px(1.0))));
+        assert_eq!(opts.anchor, PopupAnchor::TopLeft);
+        assert_eq!(opts.gravity, PopupGravity::BottomRight);
+        assert_eq!(
+            opts.constraint_adjustment,
+            PopupConstraintAdjustment::FLIP_X
+                | PopupConstraintAdjustment::FLIP_Y
+                | PopupConstraintAdjustment::SLIDE_X
+                | PopupConstraintAdjustment::SLIDE_Y,
+        );
+        assert!(opts.grab);
     }
 
     #[test]

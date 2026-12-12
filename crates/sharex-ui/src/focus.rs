@@ -95,6 +95,9 @@ pub fn tab_navigation<E: InteractiveElement>(element: E) -> E {
         // have taken the focus) and before the root's own focus listener, which GPUI registers before it and skips
         // once the default is prevented. With no focus, or a focused control that is no longer drawn, the action
         // isn't available (GPUI looks it up from the window's top node), so the root takes the focus.
+        .capture_any_mouse_down(|_, window, cx| {
+            crate::dismiss::notify_window_mouse_down(window.window_handle(), cx);
+        })
         .on_any_mouse_down(|_, window, cx| {
             if takes_part(window, cx) {
                 window.prevent_default();

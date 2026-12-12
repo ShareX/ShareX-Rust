@@ -1696,10 +1696,12 @@ impl ScreenRecorderBarWindow {
             let b = d.bounds();
             (b, if b.contains(&logical) { logical - b.origin } else { click_pos })
         });
+        let anchor = crate::tray_menu::MenuAnchor { parent: window.window_handle(), position: click_pos, scale: window.scale_factor() };
         cx.defer(move |cx| {
             crate::tray_menu::show_context_menu(
                 physical,
                 fallback,
+                Some(anchor),
                 move |_| {
                     (1..=5)
                         .map(|seconds| {

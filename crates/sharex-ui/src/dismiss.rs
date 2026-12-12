@@ -382,6 +382,36 @@ pub fn release_watcher() -> impl IntoElement {
     .size_0()
 }
 
+type WindowMouseDownCallback = Rc<dyn Fn(gpui::AnyWindowHandle, &mut App)>;
+
+#[derive(Default)]
+struct WindowMouseDownHook(Option<WindowMouseDownCallback>);
+impl gpui::Global for WindowMouseDownHook {}
+
+/// Installs a callback notified in capture phase whenever any window with
+/// [`crate::focus::tab_navigation`] receives a mouse-down event, without consuming the press.
+/// Used by anchored popup menus on Wayland to dismiss themselves when the user clicks in
+/// another ShareX window (#1434).
+pub fn set_window_mouse_down_hook(hook: impl Fn(gpui::AnyWindowHandle, &mut App) + 'static, cx: &mut App) {
+    cx.default_global::<WindowMouseDownHook>().0 = Some(Rc::new(hook));
+}
+
+/// Clears the callback installed by [`set_window_mouse_down_hook`].
+pub fn clear_window_mouse_down_hook(cx: &mut App) {
+    if cx.has_global::<WindowMouseDownHook>() {
+        cx.global_mut::<WindowMouseDownHook>().0 = None;
+    }
+}
+
+/// Notifies the installed [`set_window_mouse_down_hook`] callback, if any, that a mouse button
+/// went down in `window`.
+pub fn notify_window_mouse_down(window: gpui::AnyWindowHandle, cx: &mut App) {
+    let hook = cx.try_global::<WindowMouseDownHook>().and_then(|h| h.0.clone());
+    if let Some(hook) = hook {
+        hook(window, cx);
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

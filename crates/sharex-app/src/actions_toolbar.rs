@@ -873,7 +873,8 @@ impl ActionsToolbarWindow {
             let b = d.bounds();
             (b, if b.contains(&logical) { logical - b.origin } else { position })
         });
-        cx.defer(move |cx| crate::tray_menu::show_context_menu(physical, fallback, toolbar_menu, cx));
+        let anchor = crate::tray_menu::MenuAnchor { parent: window.window_handle(), position, scale: window.scale_factor() };
+        cx.defer(move |cx| crate::tray_menu::show_context_menu(physical, fallback, Some(anchor), toolbar_menu, cx));
     }
 }
 
@@ -1054,7 +1055,17 @@ impl Render for ActionsToolbarWindow {
                         }),
                     )
                     .on_mouse_down(MouseButton::Middle, |_, _, cx| cx.defer(close))
-                    .on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.open_menu(e.position, window, cx)))
+                    // On Wayland, `xdg_popup.grab` requires an active press serial, so open on right-press (#1434).
+                    .when(
+                        cfg!(target_os = "linux")
+                            && sharex_region::overlay::session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref()),
+                        |d| d.on_mouse_down(MouseButton::Right, cx.listener(|this, e: &MouseDownEvent, window, cx| this.open_menu(e.position, window, cx))),
+                    )
+                    .when(
+                        !(cfg!(target_os = "linux")
+                            && sharex_region::overlay::session_is_wayland(std::env::var("WAYLAND_DISPLAY").ok().as_deref())),
+                        |d| d.on_mouse_up(MouseButton::Right, cx.listener(|this, e: &gpui::MouseUpEvent, window, cx| this.open_menu(e.position, window, cx))),
+                    )
             });
 
         let icon_size = device_up(ICON, scale) / scale;
