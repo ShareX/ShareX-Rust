@@ -2,9 +2,8 @@
 
 use crate::sys;
 use base64::Engine as _;
-use sha1::Sha1;
-use sha2::digest::{Output, core_api::BlockSizeUser};
-use sha2::{Digest, Sha256, Sha512};
+use sha1::{Digest as _, Sha1};
+use sha2::{Digest as _, Sha256, Sha512};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 pub fn hex_lower(bytes: &[u8]) -> String {
@@ -102,45 +101,51 @@ pub fn random_alphanumeric(len: usize) -> String {
     out
 }
 
-/// RFC 2104 HMAC over the hash `D` (block size up to 128 bytes).
-fn hmac<D: Digest + BlockSizeUser>(key: &[u8], data: &[u8]) -> Output<D> {
-    let block_size = D::block_size();
-    let mut key_block = [0u8; 128];
-    let key_block = &mut key_block[..block_size];
-    if key.len() > block_size {
-        let hashed = D::digest(key);
-        key_block[..hashed.len()].copy_from_slice(&hashed);
+/// RFC 2104 HMAC over a hash function with `BLOCK`-byte blocks and `OUT`-byte digests.
+fn hmac<const BLOCK: usize, const OUT: usize>(
+    key: &[u8],
+    data: &[u8],
+    hash: impl Fn(&[&[u8]]) -> [u8; OUT],
+) -> [u8; OUT] {
+    let mut key_block = [0u8; BLOCK];
+    if key.len() > BLOCK {
+        let hashed = hash(&[key]);
+        key_block[..OUT].copy_from_slice(&hashed);
     } else {
         key_block[..key.len()].copy_from_slice(key);
     }
 
-    let mut o_pad = [0x5cu8; 128];
-    let mut i_pad = [0x36u8; 128];
-    let (o_pad, i_pad) = (&mut o_pad[..block_size], &mut i_pad[..block_size]);
-    for i in 0..block_size {
+    let mut o_pad = [0x5cu8; BLOCK];
+    let mut i_pad = [0x36u8; BLOCK];
+    for i in 0..BLOCK {
         o_pad[i] ^= key_block[i];
         i_pad[i] ^= key_block[i];
     }
 
-    let mut inner = D::new();
-    inner.update(&*i_pad);
-    inner.update(data);
-    let inner_hash = inner.finalize();
-
-    let mut outer = D::new();
-    outer.update(&*o_pad);
-    outer.update(inner_hash);
-    outer.finalize()
+    let inner_hash = hash(&[&i_pad, data]);
+    hash(&[&o_pad, &inner_hash])
 }
 
 /// RFC 2104 HMAC-SHA1 using `sha1::Sha1` (used by OAuth 1.0a `HMAC-SHA1`).
 pub fn hmac_sha1(key: &[u8], data: &[u8]) -> [u8; 20] {
-    hmac::<Sha1>(key, data).into()
+    hmac::<64, 20>(key, data, |chunks| {
+        let mut h = Sha1::new();
+        for chunk in chunks {
+            h.update(chunk);
+        }
+        h.finalize().into()
+    })
 }
 
 /// RFC 2104 HMAC-SHA256 using `sha2::Sha256`.
 pub fn hmac_sha256(key: &[u8], data: &[u8]) -> [u8; 32] {
-    hmac::<Sha256>(key, data).into()
+    hmac::<64, 32>(key, data, |chunks| {
+        let mut h = Sha256::new();
+        for chunk in chunks {
+            h.update(chunk);
+        }
+        h.finalize().into()
+    })
 }
 
 const BASE58_ALPHABET: &[u8; 58] = b"123456789ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz";
@@ -230,7 +235,13 @@ pub fn pbkdf2_hmac_sha256(password: &[u8], salt: &[u8], iterations: u32, dk_len:
 
 /// RFC 2104 HMAC-SHA512 using `sha2::Sha512`.
 pub fn hmac_sha512(key: &[u8], data: &[u8]) -> [u8; 64] {
-    hmac::<Sha512>(key, data).into()
+    hmac::<128, 64>(key, data, |chunks| {
+        let mut h = Sha512::new();
+        for chunk in chunks {
+            h.update(chunk);
+        }
+        h.finalize().into()
+    })
 }
 
 /// Derives `dk_len` bytes with PBKDF2-HMAC-SHA512 (RFC 2898 / PKCS#5 v2.0, used by MEGA v2 login).
