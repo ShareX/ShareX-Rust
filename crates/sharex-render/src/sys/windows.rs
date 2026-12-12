@@ -88,7 +88,7 @@ fn draw(f: &Factories, glyph: &str, font_size: f32) -> Result<Option<Pixmap>> {
         target.SetTextAntialiasMode(D2D1_TEXT_ANTIALIAS_MODE_GRAYSCALE);
         target.BeginDraw();
         target.Clear(Some(&D2D1_COLOR_F::default()));
-        target.DrawTextLayout(Vector2 { X: margin, Y: margin }, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
+        target.DrawTextLayout(Vector2 { x: margin, y: margin }, &layout, &brush, D2D1_DRAW_TEXT_OPTIONS_ENABLE_COLOR_FONT);
         target.EndDraw(None, None)?;
 
         let stride = width * 4;

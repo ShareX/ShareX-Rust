@@ -57,7 +57,7 @@ impl Drop for ColorWatch {
 
 /// Calls `on_change`, on a background thread, when the system's theme or accent color changes
 /// (`UISettings.ColorValuesChanged`).
-pub fn watch_system_colors(on_change: impl Fn() + Send + 'static) -> Option<ColorWatch> {
+pub fn watch_system_colors(on_change: impl Fn() + Send + Sync + 'static) -> Option<ColorWatch> {
     let settings = UISettings::new().ok()?;
     let handler = TypedEventHandler::<UISettings, windows::core::IInspectable>::new(move |_, _| {
         on_change();

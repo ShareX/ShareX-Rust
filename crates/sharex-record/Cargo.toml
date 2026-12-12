@@ -56,7 +56,7 @@ windows = { version = "0.101", features = [
     "Win32_UI_Shell_PropertiesSystem",
     "Win32_UI_WindowsAndMessaging",
 ] }
-windows-core = "0.62"
+windows-core = "0.101"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 block2 = "0.6"

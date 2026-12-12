@@ -8810,7 +8810,7 @@ dependencies = [
  "serde_json",
  "wayland-client",
  "windows 0.101.0",
- "windows-core 0.62.2",
+ "windows-core 0.101.0",
  "windows-sys 0.61.2",
  "x11rb",
  "xcap",
@@ -8960,7 +8960,7 @@ dependencies = [
  "anyhow",
  "log",
  "windows 0.101.0",
- "windows-core 0.62.2",
+ "windows-core 0.101.0",
 ]
 
 [[package]]
@@ -9010,8 +9010,8 @@ dependencies = [
  "tiny-skia 0.11.4",
  "ttf-parser",
  "windows 0.101.0",
- "windows-core 0.62.2",
- "windows-numerics 0.3.1",
+ "windows-core 0.101.0",
+ "windows-numerics 0.101.0",
  "yeslogic-fontconfig-sys",
  "zip",
 ]
@@ -9072,7 +9072,7 @@ dependencies = [
  "wayland-protocols",
  "wayland-protocols-wlr",
  "windows 0.101.0",
- "windows-core 0.62.2",
+ "windows-core 0.101.0",
  "x11rb",
 ]
 
@@ -9107,7 +9107,7 @@ dependencies = [
  "tiny-skia 0.11.4",
  "uuid",
  "windows 0.101.0",
- "windows-numerics 0.3.1",
+ "windows-numerics 0.101.0",
 ]
 
 [[package]]
@@ -9181,7 +9181,7 @@ dependencies = [
  "smallvec",
  "unicode-bidi",
  "windows 0.101.0",
- "windows-core 0.62.2",
+ "windows-core 0.101.0",
  "windows-sys 0.61.2",
  "x11rb",
 ]

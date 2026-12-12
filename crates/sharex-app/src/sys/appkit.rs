@@ -88,7 +88,7 @@ mod imp {
 
     /// Calls `on_change`, on the main thread, each time AppKit reports that the system colors changed
     /// (`NSSystemColorsDidChangeNotification`), the accent included.
-    pub fn watch_system_colors(on_change: impl Fn() + Send + 'static) -> Option<ColorWatch> {
+    pub fn watch_system_colors(on_change: impl Fn() + Send + Sync + 'static) -> Option<ColorWatch> {
         let block = RcBlock::new(move |_: NonNull<NSNotification>| on_change());
         // SAFETY: the name is AppKit's own constant, no object filters it, the main queue runs the block on the main
         // thread, and the block is `Send` because `on_change` is.

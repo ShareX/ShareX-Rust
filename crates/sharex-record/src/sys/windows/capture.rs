@@ -228,7 +228,7 @@ impl GraphicsCapture {
 
             // Optional Windows 11 24H2 capture pacing (ignore E_NOINTERFACE on older Windows).
             let interval = TimeSpan {
-                Duration: HNS_PER_SECOND / self.fps.max(1) as i64,
+                duration: HNS_PER_SECOND / self.fps.max(1) as i64,
             };
             if let Err(err) = session.SetMinUpdateInterval(interval)
                 && err.code() != E_NOINTERFACE
@@ -446,7 +446,7 @@ impl GraphicsCapture {
                 }
 
                 src.has_frame = true;
-                let rel_time = frame.SystemRelativeTime()?.Duration;
+                let rel_time = frame.SystemRelativeTime()?.duration;
                 let ts_ns = qpc_hns_to_clock_ns(rel_time);
                 if ts_ns > self.latest_timestamp_ns {
                     self.latest_timestamp_ns = ts_ns;

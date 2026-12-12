@@ -22,7 +22,7 @@ mod no_accent {
 
     /// Calls `on_change` when the system's colors change. Not available here: theme changes arrive through GPUI's
     /// window appearance observers instead.
-    pub fn watch_system_colors(_on_change: impl Fn() + Send + 'static) -> Option<ColorWatch> {
+    pub fn watch_system_colors(_on_change: impl Fn() + Send + Sync + 'static) -> Option<ColorWatch> {
         None
     }
 }

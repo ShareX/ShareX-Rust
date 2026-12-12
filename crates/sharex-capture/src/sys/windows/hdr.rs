@@ -32,7 +32,7 @@ use windows::Win32::Graphics::Dxgi::{
 };
 use windows::Win32::Graphics::Imaging::{
     CLSID_WICImagingFactory, GUID_WICPixelFormat32bppBGRA, GUID_WICPixelFormat32bppR10G10B10A2HDR10, GUID_WICPixelFormat64bppRGBAHalf,
-    IWICBitmapSource, IWICBitmapSource_Impl, IWICBitmapSource_Vtbl, IWICImagingFactory, IWICImagingFactory_Impl, IWICImagingFactory_Vtbl, WICRect,
+    IWICBitmapSource, IWICBitmapSource_Impl, IWICImagingFactory, IWICImagingFactory_Impl, WICRect,
 };
 use windows::Win32::System::Com::{CoCreateInstance, CoInitializeEx, CoUninitialize, CLSCTX_INPROC_SERVER, COINIT_MULTITHREADED};
 use windows::Win32::UI::HiDpi::{SetThreadDpiAwarenessContext, DPI_AWARENESS_CONTEXT, DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2};
