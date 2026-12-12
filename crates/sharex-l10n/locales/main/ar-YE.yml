@@ -485,6 +485,8 @@ main:
   IntegrationHelpers_EditWithShareX: "تعديل في محرر الصور الخاص بـ ShareX"
   IntegrationHelpers_EditWithShareXPhotoEditor: "تعديل في محرر الصور في ShareX"
   IntegrationHelpers_UploadWithShareX: "رفع باستخدام ShareX"
+  IntegrationTakeover_Failed: "تعذّر نقل هذه الخيارات إلى نسخة ShareX هذه:\n\n{0}\n\nيمكنك تفعيلها من إعدادات التطبيق."
+  IntegrationTakeover_Message: "لا تزال نسخة أخرى من ShareX على هذا الكمبيوتر تُفعّل هذه الخيارات:\n\n{0}\n\nهل تريد نقلها إلى نسخة ShareX هذه؟ لن تُزال نسخة ShareX الأخرى، ويمكنك تغيير هذه الخيارات لاحقًا من إعدادات التطبيق."
   LargeFileUploadWarningWindow_Cancel: "إلغاء"
   LargeFileUploadWarningWindow_Continue: "متابعة"
   LargeFileUploadWarningWindow_DontShowAgain: "لا تعرض هذه الرسالة مرة أخرى."

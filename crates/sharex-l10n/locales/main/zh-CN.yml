@@ -485,6 +485,8 @@ main:
   IntegrationHelpers_EditWithShareX: "使用ShareX图像编辑器编辑"
   IntegrationHelpers_EditWithShareXPhotoEditor: "使用ShareX照片编辑器编辑"
   IntegrationHelpers_UploadWithShareX: "使用 ShareX 上传"
+  IntegrationTakeover_Failed: "以下选项无法移到此 ShareX：\n\n{0}\n\n你可以在应用程序设置中开启它们。"
+  IntegrationTakeover_Message: "此电脑上的另一个 ShareX 仍开启了以下选项：\n\n{0}\n\n是否要将它们移到此 ShareX？另一个 ShareX 不会被移除，你可以稍后在应用程序设置中更改这些选项。"
   LargeFileUploadWarningWindow_Cancel: "取消"
   LargeFileUploadWarningWindow_Continue: "继续"
   LargeFileUploadWarningWindow_DontShowAgain: "不再显示此消息。"

@@ -485,6 +485,8 @@ main:
   IntegrationHelpers_EditWithShareX: "Szerkesztés a ShareX képszerkesztőben"
   IntegrationHelpers_EditWithShareXPhotoEditor: "Szerkesztés a ShareX fotószerkesztőben"
   IntegrationHelpers_UploadWithShareX: "Feltöltés with ShareX"
+  IntegrationTakeover_Failed: "Ezeket a beállításokat nem sikerült áthelyezni ebbe a ShareX-be:\n\n{0}\n\nBekapcsolhatja őket az alkalmazás beállításaiban."
+  IntegrationTakeover_Message: "A számítógépen egy másik ShareX-nél még be vannak kapcsolva ezek a beállítások:\n\n{0}\n\nÁt szeretné helyezni őket ebbe a ShareX-be? A másik ShareX nem lesz eltávolítva, és ezeket a beállításokat később módosíthatja az alkalmazás beállításaiban."
   LargeFileUploadWarningWindow_Cancel: "Mégse"
   LargeFileUploadWarningWindow_Continue: "Folytatás"
   LargeFileUploadWarningWindow_DontShowAgain: "Ne jelenjen meg újra ez az üzenet."
