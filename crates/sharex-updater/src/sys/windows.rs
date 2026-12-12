@@ -52,6 +52,11 @@ pub fn program_files() -> Option<PathBuf> {
     std::env::var_os("ProgramFiles").map(PathBuf::from).filter(|path| !path.as_os_str().is_empty())
 }
 
+/// The 32-bit Program Files folder on Windows.
+pub fn program_files_x86() -> Option<PathBuf> {
+    std::env::var_os("ProgramFiles(x86)").map(PathBuf::from).filter(|path| !path.as_os_str().is_empty())
+}
+
 /// An AppImage is a Linux thing.
 pub fn appimage_path() -> Option<PathBuf> {
     None
@@ -123,58 +128,38 @@ pub fn is_read_only_mount(_path: &Path) -> bool {
 
 /// Starts the installer of a release.
 ///
-/// The path of the installer is absolute and is given to `CreateProcessW` as the application to run, so that
-/// the installer of another program in the folder of the programs is never the one that runs. The switches make
-/// the installer silent, close the ShareX that is running and start it again when it is done.
+/// Uses `ShellExecuteExW` with `SEE_MASK_NOASYNC` so Windows honours the installer's UAC manifest and prompts
+/// for elevation when updating an install under Program Files instead of failing with `ERROR_ELEVATION_REQUIRED`.
+/// The path of the installer is absolute, and the switches make the installer silent, close the ShareX that is
+/// running and start it again when it is done.
 pub fn launch_installer(path: &Path) -> Result<()> {
     use std::os::windows::ffi::OsStrExt;
-    use windows_sys::Win32::Foundation::{CloseHandle, FALSE};
-    use windows_sys::Win32::System::Threading::{
-        CreateProcessW, PROCESS_INFORMATION, STARTUPINFOW,
-    };
+    use windows_sys::Win32::UI::Shell::{ShellExecuteExW, SEE_MASK_NOASYNC, SHELLEXECUTEINFOW};
+    use windows_sys::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
 
-    let application: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let verb: Vec<u16> = "open".encode_utf16().chain(std::iter::once(0)).collect();
+    let file: Vec<u16> = path.as_os_str().encode_wide().chain(std::iter::once(0)).collect();
+    let parameters: Vec<u16> = crate::sys::WINDOWS_INSTALLER_SWITCHES
+        .join(" ")
+        .encode_utf16()
+        .chain(std::iter::once(0))
+        .collect();
 
-    // The command line starts with the program in quotes, so that a path with spaces is one program and not
-    // several arguments.
-    let mut command: Vec<u16> = Vec::new();
-    command.push(u16::from(b'"'));
-    command.extend(path.as_os_str().encode_wide());
-    command.push(u16::from(b'"'));
-    for switch in crate::sys::WINDOWS_INSTALLER_SWITCHES {
-        command.push(u16::from(b' '));
-        command.extend(switch.encode_utf16());
-    }
-    command.push(0);
+    let mut info: SHELLEXECUTEINFOW = unsafe { std::mem::zeroed() };
+    info.cbSize = std::mem::size_of::<SHELLEXECUTEINFOW>() as u32;
+    info.fMask = SEE_MASK_NOASYNC;
+    info.lpVerb = verb.as_ptr();
+    info.lpFile = file.as_ptr();
+    info.lpParameters = parameters.as_ptr();
+    info.nShow = SW_SHOWNORMAL;
 
-    let mut startup: STARTUPINFOW = unsafe { std::mem::zeroed() };
-    startup.cb = std::mem::size_of::<STARTUPINFOW>() as u32;
-    let mut information: PROCESS_INFORMATION = unsafe { std::mem::zeroed() };
-
-    let started = unsafe {
-        CreateProcessW(
-            application.as_ptr(),
-            command.as_mut_ptr(),
-            std::ptr::null(),
-            std::ptr::null(),
-            FALSE,
-            0,
-            std::ptr::null(),
-            std::ptr::null(),
-            &startup,
-            &mut information,
-        )
-    };
+    let started = unsafe { ShellExecuteExW(&mut info) };
     if started == 0 {
         return Err(UpdaterError::Io(format!(
             "starting {}: {}",
             path.display(),
             std::io::Error::last_os_error()
         )));
-    }
-    unsafe {
-        CloseHandle(information.hThread);
-        CloseHandle(information.hProcess);
     }
     Ok(())
 }

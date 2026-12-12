@@ -63,6 +63,8 @@ pub struct InstallContext {
     pub local_app_data: Option<PathBuf>,
     /// The folder Windows keeps its programs in.
     pub program_files: Option<PathBuf>,
+    /// The 32-bit Program Files folder on Windows.
+    pub program_files_x86: Option<PathBuf>,
     /// The Apple team the bundle is signed with, when it is signed with Developer ID.
     pub team_id: Option<String>,
 }
@@ -80,6 +82,7 @@ impl InstallContext {
             xdg_data_home: sys::xdg_data_home(),
             local_app_data: sys::local_app_data(),
             program_files: sys::program_files(),
+            program_files_x86: sys::program_files_x86(),
             team_id: sys::macos_team_id(),
         }
     }
@@ -119,14 +122,52 @@ pub fn detect(context: &InstallContext) -> InstallMode {
     }
 }
 
+/// What the updater may do in the install this build runs in.
+///
+/// The same as detect() with the context of this build: what is running, where it runs and who owns it.
+pub fn detect_install_mode() -> InstallMode {
+    detect(&InstallContext::current())
+}
+
+/// Whether a Windows folder is inside `base`, comparing case-insensitively after stripping `\\?\`.
+fn windows_path_under(folder: &Path, base: &Path) -> bool {
+    let normalize = |path: &Path| {
+        let normalized = path.to_string_lossy().replace('\\', "/");
+        let stripped = normalized.strip_prefix("//?/").unwrap_or(&normalized);
+        stripped.trim_end_matches('/').to_ascii_lowercase()
+    };
+    let folder = normalize(folder);
+    let base = normalize(base);
+    if base.is_empty() {
+        return false;
+    }
+    folder == base || folder.starts_with(&format!("{base}/"))
+}
+
 /// A program of Windows.
 fn detect_windows(context: &InstallContext) -> InstallMode {
-    let folder = folder_of(&context.exe_path);
+    // If the running binary is already inside `slot_a` or `slot_b`, the slot root is its parent folder so
+    // subsequent updates do not nest `slot_a/slot_b` infinitely.
+    let folder = folder_of(&context.exe_path).map(|folder| {
+        let is_slot = folder
+            .file_name()
+            .and_then(|name| name.to_str())
+            .is_some_and(|name| name.eq_ignore_ascii_case("slot_a") || name.eq_ignore_ascii_case("slot_b"));
+        if is_slot {
+            folder.parent().map(Path::to_path_buf).unwrap_or(folder)
+        } else {
+            folder
+        }
+    });
     let in_program_files = folder.as_ref().is_some_and(|folder| {
         context
             .program_files
             .as_ref()
-            .is_some_and(|program| folder.starts_with(program))
+            .is_some_and(|program| windows_path_under(folder, program))
+            || context
+                .program_files_x86
+                .as_ref()
+                .is_some_and(|program| windows_path_under(folder, program))
     });
     let may_write = folder.as_ref().is_some_and(|folder| writable(folder));
     if in_program_files || !may_write {
@@ -327,6 +368,55 @@ mod tests {
         };
         let mode = detect(&context);
         assert_eq!(mode, InstallMode::AbSlot { root: folder });
+    }
+
+    #[test]
+    fn a_windows_program_inside_a_slot_uses_the_parent_as_slot_root() {
+        let folder = temp_dir("portable-slot");
+        let slot_dir = folder.join("slot_a");
+        std::fs::create_dir_all(&slot_dir).expect("the slot folder is made");
+        let context = InstallContext {
+            os: "windows".to_string(),
+            exe_path: slot_dir.join("sharex.exe"),
+            program_files: Some(PathBuf::from("C:/Program Files")),
+            local_app_data: Some(PathBuf::from("C:/Users/user/AppData/Local")),
+            ..InstallContext::default()
+        };
+        assert_eq!(detect(&context), InstallMode::AbSlot { root: folder });
+    }
+
+    #[test]
+    fn program_files_matching_handles_extended_prefix_case_and_x86() {
+        assert!(windows_path_under(
+            Path::new(r"\\?\c:\program files\ShareX"),
+            Path::new(r"C:\Program Files")
+        ));
+        assert!(windows_path_under(
+            Path::new(r"C:\Program Files (x86)\ShareX"),
+            Path::new(r"c:\program files (x86)")
+        ));
+        assert!(!windows_path_under(
+            Path::new(r"C:\Program Files2\ShareX"),
+            Path::new(r"C:\Program Files")
+        ));
+        let extended = InstallContext {
+            os: "windows".to_string(),
+            exe_path: PathBuf::from(r"\\?\c:\program files\ShareX\sharex.exe"),
+            program_files: Some(PathBuf::from(r"C:\Program Files")),
+            local_app_data: Some(PathBuf::from(r"C:\Users\user\AppData\Local")),
+            ..InstallContext::default()
+        };
+        assert!(matches!(detect(&extended), InstallMode::WindowsInstallerFallback { .. }));
+
+        let x86 = InstallContext {
+            os: "windows".to_string(),
+            exe_path: PathBuf::from(r"C:\Program Files (x86)\ShareX\sharex.exe"),
+            program_files: Some(PathBuf::from(r"C:\Program Files")),
+            program_files_x86: Some(PathBuf::from(r"C:\Program Files (x86)")),
+            local_app_data: Some(PathBuf::from(r"C:\Users\user\AppData\Local")),
+            ..InstallContext::default()
+        };
+        assert!(matches!(detect(&x86), InstallMode::WindowsInstallerFallback { .. }));
     }
 
     #[test]

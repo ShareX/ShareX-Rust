@@ -1171,11 +1171,17 @@ fn content_disposition_file_name(header: &str) -> Option<String> {
     (!name.is_empty()).then(|| name.to_string())
 }
 
-fn open_download(job: &Job, url: &str) -> anyhow::Result<(ProgressReader<Box<dyn Read + Send + Sync>>, u64)> {
+fn open_download(job: &Job, url: &str, timeout: Option<Duration>) -> anyhow::Result<(ProgressReader<Box<dyn Read + Send + Sync>>, u64)> {
     if job.is_cancelled() {
         anyhow::bail!("cancelled");
     }
-    let response = match download_request(job, "GET", url)?.call() {
+    let mut request = download_request(job, "GET", url)?;
+    // The deadline of the whole request, so that a server that accepts the connection and never answers does
+    // not hold the thread for ever.
+    if let Some(timeout) = timeout {
+        request = request.timeout(timeout);
+    }
+    let response = match request.call() {
         Ok(r) => r,
         Err(ureq::Error::Status(code, r)) => anyhow::bail!("Response status code does not indicate success: {code} ({}).", r.status_text()),
         Err(e) => return Err(e.into()),
@@ -1190,7 +1196,27 @@ fn open_download(job: &Job, url: &str) -> anyhow::Result<(ProgressReader<Box<dyn
 
 /// Downloads `url` into memory up to `max_bytes`, stopping when the job is cancelled or the limit is exceeded.
 pub fn download_bytes(job: &Job, url: &str, max_bytes: usize) -> anyhow::Result<Vec<u8>> {
-    let (mut reader, length) = open_download(job, url)?;
+    let (reader, length) = open_download(job, url, None)?;
+    download_reader_to_end(job, reader, length, max_bytes)
+}
+
+/// Downloads `url` into memory up to `max_bytes`, with a deadline, stopping when the job is cancelled or the
+/// limit is exceeded.
+///
+/// This is the download of a file that may be big and that must not hold a thread for ever: the deadline covers
+/// the whole request, the answer and the bytes that are read.
+pub fn download_bytes_with_timeout(job: &Job, url: &str, max_bytes: usize, timeout: Duration) -> anyhow::Result<Vec<u8>> {
+    let (reader, length) = open_download(job, url, Some(timeout))?;
+    download_reader_to_end(job, reader, length, max_bytes)
+}
+
+/// Reads a download into memory, up to `max_bytes`.
+fn download_reader_to_end(
+    job: &Job,
+    mut reader: ProgressReader<Box<dyn Read + Send + Sync>>,
+    length: u64,
+    max_bytes: usize,
+) -> anyhow::Result<Vec<u8>> {
     if length > max_bytes as u64 {
         anyhow::bail!("Response exceeds maximum allowed size of {max_bytes} bytes ({length} bytes).");
     }
@@ -1224,7 +1250,7 @@ pub fn download_bytes(job: &Job, url: &str, max_bytes: usize) -> anyhow::Result<
 /// cancelled.
 /// A failed download leaves no file behind.
 pub fn download_file(job: &Job, url: &str, path: &std::path::Path) -> anyhow::Result<()> {
-    let (mut reader, _) = open_download(job, url)?;
+    let (mut reader, _) = open_download(job, url, None)?;
     if let Some(dir) = path.parent() {
         std::fs::create_dir_all(dir)?;
     }

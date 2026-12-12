@@ -129,10 +129,12 @@ pub(crate) mod tray_menu;
 use gpui::App;
 use sharex_core::settings::TaskSettings;
 use sharex_core::{AppPaths, HotkeyType};
+use sharex_updater::slots::{Slot, SlotStore};
 use sharex_uploaders::custom::CustomUploaderDestinationType;
 use sharex_uploaders::CustomUploaderItem;
 use state::AppState;
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 /// A parsed command line entry (`CLICommand` in `ShareX.HelpersLib/CLI/CLIManager.cs`).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -836,6 +838,7 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
     // `UpdateWatchFolders`.
     watch_folders::start(cx);
     update_check::auto_check(cx);
+    promote_launcher_slot(cx);
     use_command_line_args(&options, cx);
     if AppState::get(cx).config.actions_toolbar_run_at_startup {
         actions_toolbar::show(cx);
@@ -844,6 +847,64 @@ fn start(options: StartOptions, silent: bool, cx: &mut App) {
     idle_trim::init(cx);
     // From here on a second launch's arguments run in this instance (`SingleInstanceCommandRouter.MarkReady`).
     start_forwarded_args_loop(FORWARDED_ARGS.1.clone(), cx);
+}
+
+/// Says to the launcher that the slot that is running is good, when the launcher started this program.
+///
+/// The launcher starts a new version in the other slot and waits for it to say that it is healthy. Only when the
+/// program has run for a while is the slot promoted: a program that dies at the start is rolled back, and the
+/// slot that was running before keeps its place. Without the launcher there are no slots and nothing is said.
+fn promote_launcher_slot(cx: &mut App) {
+    let Some(root) = std::env::var_os(sharex_updater::sys::SLOT_ROOT_ENV).filter(|value| !value.is_empty()) else {
+        return;
+    };
+    let Some(active_slot) = std::env::var_os(sharex_updater::sys::ACTIVE_SLOT_ENV)
+        .and_then(|value| value.into_string().ok())
+        .filter(|value| !value.is_empty())
+    else {
+        return;
+    };
+    let root = PathBuf::from(root);
+    let executor = cx.background_executor().clone();
+    cx.background_executor()
+        .spawn(async move {
+            // Five seconds after the start: the windows are open and the settings are read, so a program that is
+            // going to fail has failed by now.
+            executor.timer(Duration::from_secs(5)).await;
+            if let Some(slot) = mark_slot_healthy(&root, &active_slot) {
+                log::info!("the new slot is healthy; the slot {slot:?} is left over");
+            }
+        })
+        .detach();
+}
+
+/// Marks the slot that is running as healthy, in the state of the slots.
+///
+/// Only promotes when the pending slot matches `active_slot` and has been attempted at least once, so a newly
+/// staged update in the other slot (with `attempts == 0`) is never prematurely promoted.
+fn mark_slot_healthy(root: &Path, active_slot: &str) -> Option<Slot> {
+    let store = SlotStore::new(root.to_path_buf());
+    let mut state = match store.load() {
+        Ok(state) => state,
+        Err(error) => {
+            log::warn!("the state of the slots could not be read: {error}");
+            return None;
+        }
+    };
+    if !state
+        .pending
+        .as_ref()
+        .is_some_and(|pending| pending.slot.directory() == active_slot && pending.attempts > 0)
+    {
+        return None;
+    }
+    match store.mark_healthy(&mut state) {
+        Ok(slot) => slot,
+        Err(error) => {
+            log::warn!("the slot that is running was not marked healthy: {error}");
+            None
+        }
+    }
 }
 
 /// Flushes `cx.defer` callbacks queued during [`start`] and then handles arguments forwarded by later launches

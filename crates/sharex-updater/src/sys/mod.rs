@@ -53,6 +53,18 @@ pub fn slot_executable_name() -> &'static str {
     if cfg!(windows) { "sharex.exe" } else { "sharex" }
 }
 
+/// The name of the environment variable that holds the path of the launcher that started the program.
+///
+/// The launcher sets it for the program it starts, so that everything in ShareX that has to point at a stable
+/// path points at the launcher and not at the copy in the slot.
+pub const LAUNCHER_PATH_ENV: &str = "SHAREX_LAUNCHER_PATH";
+
+/// The name of the environment variable that holds the root of the slots.
+pub const SLOT_ROOT_ENV: &str = "SHAREX_SLOT_ROOT";
+
+/// The name of the environment variable that holds the slot that is running.
+pub const ACTIVE_SLOT_ENV: &str = "SHAREX_ACTIVE_SLOT";
+
 /// Creates a folder that only the user may enter.
 pub fn create_private_dir(path: &Path) -> Result<()> {
     create_dir_with_mode(path, PRIVATE_DIR)
@@ -130,27 +142,32 @@ pub fn is_executable_name(name: &str) -> bool {
     }
 }
 
-/// Checks that nothing in the path of a path is a link.
+/// Checks that a path itself is not a link or junction.
 ///
-/// A link in the path is a way out of the slot: the file it names may be somewhere else entirely, and everything that
-/// is written through it lands there. On Windows a junction is a link as well, and the standard library does not
-/// call it one, so the attributes of the file are read there too.
+/// System-owned ancestors above the slot root (such as `/home -> /var/home` on immutable Linux or
+/// `/var -> /private/var` on macOS) are not rejected here; only the slot root itself and paths inside it are
+/// checked. On Windows a junction is a link as well, and the standard library does not call it one, so the
+/// attributes of the file are read there too.
 pub fn assert_no_symlink_components(path: &Path) -> Result<()> {
-    let mut current = PathBuf::new();
-    for component in path.components() {
-        current.push(component);
-        if matches!(component, std::path::Component::Prefix(_) | std::path::Component::RootDir) {
-            continue;
-        }
-        match std::fs::symlink_metadata(&current) {
-            Ok(metadata) => {
-                if metadata.file_type().is_symlink() || platform::is_reparse_point(&metadata) {
-                    return Err(UpdaterError::State(format!("{} is a link", current.display())));
-                }
+    match std::fs::symlink_metadata(path) {
+        Ok(metadata) => {
+            if metadata.file_type().is_symlink() || platform::is_reparse_point(&metadata) {
+                return Err(UpdaterError::State(format!("{} is a link", path.display())));
             }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => break,
-            Err(error) => return Err(UpdaterError::Io(format!("reading {}: {error}", current.display()))),
+            Ok(())
         }
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(UpdaterError::Io(format!("reading {}: {error}", path.display()))),
+    }
+}
+
+/// Checks that `root` itself and every component of `relative` inside `root` are not links or junctions.
+pub fn assert_no_symlink_under(root: &Path, relative: &Path) -> Result<()> {
+    assert_no_symlink_components(root)?;
+    let mut current = root.to_path_buf();
+    for component in relative.components() {
+        current.push(component);
+        assert_no_symlink_components(&current)?;
     }
     Ok(())
 }
@@ -185,6 +202,11 @@ pub fn local_app_data() -> Option<PathBuf> {
 /// The folder Windows keeps its programs in, or nothing on the other systems.
 pub fn program_files() -> Option<PathBuf> {
     platform::program_files()
+}
+
+/// The 32-bit Program Files folder on Windows, or nothing on the other systems.
+pub fn program_files_x86() -> Option<PathBuf> {
+    platform::program_files_x86()
 }
 
 /// The AppImage that is running, or nothing when the program is not an AppImage.

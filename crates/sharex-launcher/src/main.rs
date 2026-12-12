@@ -3,6 +3,8 @@
 //! There is nothing here but the call of the launcher: the work is in the library, so that the tests may
 //! drive it.
 
+#![cfg_attr(windows, windows_subsystem = "windows")]
+
 fn main() {
     // The first thing the launcher does on Windows is to narrow the folders a DLL may be loaded from, before
     // anything else of the system is called.

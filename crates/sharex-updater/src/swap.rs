@@ -58,18 +58,14 @@ pub fn stage_into_inactive_slot(
         UpdaterError::Archive(format!("{} is not an archive this build can unpack", artifact.file))
     })?;
 
-    // The program of the slot is the file the manifest lists at the top of the payload: the slot runs it from
-    // its own folder, next to the libraries it needs.
-    let program = artifact
-        .files
-        .iter()
-        .find(|file| file.path == sys::slot_executable_name())
-        .ok_or_else(|| {
-            UpdaterError::Archive(format!(
-                "the payload does not hold {} at the top of it",
-                sys::slot_executable_name()
-            ))
-        })?;
+    // The program of the slot is either at the top of the payload (`sharex` / `sharex.exe`) or inside the
+    // Linux tarball layout (`ShareX-*-linux-*/app/sharex`).
+    let program = find_slot_program(&artifact.files).ok_or_else(|| {
+        UpdaterError::Archive(format!(
+            "the payload does not hold {}",
+            sys::slot_executable_name()
+        ))
+    })?;
 
     let budget = Budget::for_files(&artifact.files);
     let (staging, _extracted) = extract::extract_into_staging(
@@ -91,13 +87,41 @@ pub fn stage_into_inactive_slot(
     }
 
     // The state says the new payload waits to be tried.
-    store.stage_complete(&mut state, slot, &manifest.version, manifest.seq, program.sha256)?;
+    let exe_rel_path = if program.path == sys::slot_executable_name() {
+        None
+    } else {
+        Some(program.path.as_str())
+    };
+    store.stage_complete_with_path(
+        &mut state,
+        slot,
+        &manifest.version,
+        manifest.seq,
+        program.sha256,
+        exe_rel_path,
+    )?;
+    let exe_path = store.executable_path(slot, exe_rel_path)?;
 
     Ok(StagedSlot {
         slot,
         version: manifest.version.clone(),
-        exe_path: store.executable_of(slot),
+        exe_path,
         exe_sha256: program.sha256,
+    })
+}
+
+/// Finds the executable entry in a slot payload: either directly at the top of the slot or inside
+/// `<dir>/app/<exe>` (the Linux release tarball layout).
+fn find_slot_program(files: &[crate::manifest::ManifestFile]) -> Option<&crate::manifest::ManifestFile> {
+    let exe = sys::slot_executable_name();
+    if let Some(top) = files.iter().find(|file| file.path == exe) {
+        return Some(top);
+    }
+    let suffix = format!("/app/{exe}");
+    files.iter().find(|file| {
+        file.path
+            .strip_suffix(&suffix)
+            .is_some_and(|prefix| !prefix.is_empty() && !prefix.contains('/'))
     })
 }
 
@@ -250,6 +274,18 @@ pub fn swap_linux_appimage(current_appimage: &Path, verified_bytes: &[u8]) -> Re
 /// A bundle that is signed ad hoc has no team, and is never replaced. The two bundles are exchanged in one
 /// step with renameatx_np, so that there is no moment in which one of them is missing.
 pub fn swap_macos_bundle(current_app: &Path, staged_app: &Path, expected_team_id: &str) -> Result<()> {
+    if sys::symlink_metadata(current_app)?.file_type().is_symlink() {
+        return Err(UpdaterError::State(format!(
+            "{} is a link and is not replaced",
+            current_app.display()
+        )));
+    }
+    if sys::symlink_metadata(staged_app)?.file_type().is_symlink() {
+        return Err(UpdaterError::State(format!(
+            "{} is a link and is not swapped in",
+            staged_app.display()
+        )));
+    }
     sys::macos_verify_signature(current_app)?;
     let installed_team = sys::macos_team_id_of(current_app)?;
     if installed_team.as_deref() != Some(expected_team_id) {
@@ -579,6 +615,58 @@ mod tests {
     }
 
     /// The installer is hashed again right before it is started.
+    #[test]
+    fn a_nested_linux_tarball_layout_records_exe_rel_path() {
+        let store = root("stage-nested");
+        let program = b"the nested program";
+        let rel = format!("ShareX-0.3.0-linux-x64/app/{}", sys::slot_executable_name());
+        let archive = tarball(&[(&rel, program)]);
+        let (manifest, artifact) = manifest_with(
+            vec![ManifestFile {
+                path: rel.clone(),
+                sha256: digest(program),
+                size: program.len() as u64,
+            }],
+            &archive,
+        );
+
+        let staged = stage_into_inactive_slot(&store, &manifest, &artifact, &archive)
+            .expect("the nested payload is staged");
+        assert_eq!(staged.exe_path, store.slot_dir(Slot::B).join(&rel));
+
+        let mut state = store.load().expect("the state is read");
+        assert_eq!(
+            state.pending.as_ref().and_then(|p| p.exe_rel_path.as_deref()),
+            Some(rel.as_str())
+        );
+
+        let plan = store.begin_boot(&mut state).expect("boot").expect("plan");
+        assert_eq!(plan.exe_path, store.slot_dir(Slot::B).join(&rel));
+        let verified = store
+            .verify_executable_at(plan.slot, plan.exe_rel_path.as_deref(), &plan.exe_sha256)
+            .expect("nested executable verifies");
+        assert_eq!(verified, store.slot_dir(Slot::B).join(&rel));
+
+        store.mark_healthy(&mut state).expect("healthy");
+        assert_eq!(state.active_exe_rel_path.as_deref(), Some(rel.as_str()));
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn swap_macos_bundle_rejects_symlinked_bundles() {
+        let dir = root("macos-symlink").root().to_path_buf();
+        let real_app = dir.join("Real.app");
+        std::fs::create_dir_all(&real_app).expect("real app dir");
+        let link_app = dir.join("Link.app");
+        std::os::unix::fs::symlink(&real_app, &link_app).expect("symlink");
+
+        let err1 = swap_macos_bundle(&link_app, &real_app, "TEAM123").expect_err("symlinked current rejected");
+        assert!(matches!(err1, UpdaterError::State(_)), "{err1}");
+
+        let err2 = swap_macos_bundle(&real_app, &link_app, "TEAM123").expect_err("symlinked staged rejected");
+        assert!(matches!(err2, UpdaterError::State(_)), "{err2}");
+    }
+
     #[test]
     fn an_installer_that_is_not_the_one_the_manifest_says_is_not_started() {
         let folder = root("installer-digest").root().join("updates");

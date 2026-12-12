@@ -1,13 +1,20 @@
 //! The update check (AS-11, #37): `GitHubUpdateChecker` and `UpdateMessageWindow` of the C# app, for the Rust app.
 //!
 //! The Rust app is a different program from the C# releases, so it checks the releases of `ShareX/ShareX-Rust`
-//! (pre-releases too when the update channel is Pre-release) for a version newer than this build's and offers the
-//! release page. It never downloads or installs anything (DIFFERENCES.md D024). "Install dev build" is not built.
+//! (pre-releases too when the update channel is Pre-release) for a version newer than this build's.
+//!
+//! When the install may be updated by the app itself, the release is downloaded in the background, checked against
+//! the signed manifest of the release (`sharex-updater`) and put in place: in the slot that is not running, in the
+//! installer of Windows, in the AppImage or in the bundle of macOS. The user is then asked to restart ShareX, and
+//! the new version starts. When the install may not be updated (a Flatpak, a Snap, a program of the system), when
+//! the setting `DisableSelfUpdate` is on, or when anything about the release is not what it must be, nothing is
+//! downloaded and the window only offers the release page (DIFFERENCES.md D024). "Install dev build" is not built.
 //!
 //! The version comparison, the release parsing and the choice of the newest release are pure and tested. The request
 //! goes through the shared http layer of `sharex-uploaders` (so the proxy settings apply) on a background thread with
 //! a timeout; the startup check is silent unless a newer version exists.
 
+use chrono::{DateTime, Utc};
 use sharex_ui::border::ScaledBorder;
 use sharex_ui::fonts::TextFont as _;
 use gpui::{
@@ -19,8 +26,15 @@ use sharex_icons::app as i;
 use sharex_l10n::{helpers as h, main as m, tr};
 use sharex_ui::scroll_bar::ScrollBarExt;
 use sharex_ui::{content_text, hsla, icon, Theme};
+use sharex_updater::extract::{self, ArchiveFormat, Budget};
+use sharex_updater::keys::ReleaseKey;
+use sharex_updater::manifest::{self, Artifact, ArtifactKind, Digest, VerifiedManifest};
+use sharex_updater::mode::InstallMode;
+use sharex_updater::slots::SlotStore;
+use sharex_updater::swap;
 use sharex_uploaders::http::{self, Body, Job, Method};
 use std::cmp::Ordering;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use crate::migration_report::{close, dialog_button};
@@ -34,8 +48,20 @@ pub const CURRENT_VERSION: &str = env!("CARGO_PKG_VERSION");
 /// The GitHub API the releases come from.
 pub const API_URL: &str = "https://api.github.com";
 const REPOSITORY: &str = "ShareX/ShareX-Rust";
+/// Where the files of a release are: the manifest, the signature of the manifest and the artifacts.
+pub const RELEASE_BASE: &str = "https://github.com/ShareX/ShareX-Rust";
+/// The file of the signed manifest of a release.
+pub const MANIFEST_FILE: &str = "sharex-release.json";
+/// The file of the signature of the manifest: 64 raw bytes over the exact bytes of the manifest.
+pub const SIGNATURE_FILE: &str = "sharex-release.json.sig";
 /// How long a request of the check may take before it counts as failed.
 const TIMEOUT: Duration = Duration::from_secs(15);
+/// How long the download of a file of a release may take.
+const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(300);
+/// The most bytes an artifact of a release may have.
+const MAX_ARTIFACT_BYTES: usize = 1024 * 1024 * 1024;
+/// The most bytes the manifest of a release and its signature may have.
+const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 
 /// A version number: `18.0.1`, `v1.2`, `0.2.0-rc.1`. Build metadata (`+...`) is ignored.
 #[derive(Clone, Debug)]
@@ -145,15 +171,30 @@ pub const MAX_RUST_MAJOR: u64 = 7;
 
 /// The page of a release, built here from the tag and never taken from the response (`html_url` is not trusted).
 pub fn release_page_url(tag: &str) -> String {
+    format!("https://github.com/{REPOSITORY}/releases/tag/{}", encode_segment(tag))
+}
+
+/// A part of a URL, encoded so that nothing but a name is in it.
+pub fn encode_segment(text: &str) -> String {
     let mut encoded = String::new();
-    for b in tag.bytes() {
+    for b in text.bytes() {
         if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
             encoded.push(b as char);
         } else {
             encoded.push_str(&format!("%{b:02X}"));
         }
     }
-    format!("https://github.com/{REPOSITORY}/releases/tag/{encoded}")
+    encoded
+}
+
+/// Where the files of a release are: the manifest, the signature of the manifest and the artifacts.
+pub fn release_files_url(base: &str, tag: &str) -> String {
+    format!("{}/releases/download/{}/", base.trim_end_matches('/'), encode_segment(tag))
+}
+
+/// The URL of one file of a release.
+pub fn release_file_url(base: &str, tag: &str, file: &str) -> String {
+    format!("{}{}", release_files_url(base, tag), encode_segment(file))
 }
 
 /// Drops control characters (other than newline and tab) and the invisible bidirectional and zero-width characters
@@ -299,25 +340,459 @@ fn include_pre_release(channel: UpdateChannel) -> bool {
     channel == UpdateChannel::PreRelease
 }
 
-/// Builds the proxy job and pre-release flag for an update check, or `None` when `SystemOptions.DisableUpdateCheck` is set.
-fn check_request(config: &sharex_core::settings::ApplicationConfig) -> Option<(Job, bool)> {
+/// What the updater has ready for the user.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum StagedAction {
+    /// The new version is in the slot that is not running: ShareX exits and the launcher starts it.
+    RestartToSlot,
+    /// The new AppImage is ready: it is put in place when ShareX exits and starts again.
+    SwapAppImageAndRestart,
+    /// The new bundle of macOS is ready: it is put in place when ShareX exits and starts again.
+    SwapMacOsBundleAndRestart,
+    /// The installer of Windows is ready: it is run when the user asks for it.
+    LaunchInstaller {
+        /// The file of the installer.
+        path: PathBuf,
+        /// What the file of the installer must hash to.
+        sha256: Digest,
+    },
+}
+
+/// What the updater staged: the release tag, the action and the bytes that go with it.
+pub struct StagedUpdate {
+    /// The release tag this staged update belongs to.
+    pub tag: String,
+    /// What the user is asked to do.
+    pub action: StagedAction,
+    /// The bytes of the new AppImage, when the AppImage is the thing that is swapped.
+    pub appimage: Option<Vec<u8>>,
+    /// The bundle of macOS that is ready, when the bundle is the thing that is swapped.
+    pub bundle: Option<PathBuf>,
+}
+
+/// The staged update, kept until the window of the update offers it.
+#[derive(Default)]
+struct Staged {
+    /// The release tag the staged update belongs to.
+    tag: Option<String>,
+    /// What the user is asked to do, when something was staged.
+    action: Option<StagedAction>,
+    /// The verified bytes of the new AppImage, when the AppImage is the thing that is swapped.
+    appimage: Option<Vec<u8>>,
+    /// The bundle of macOS that is ready, when the bundle is the thing that is swapped.
+    bundle: Option<PathBuf>,
+}
+impl gpui::Global for Staged {}
+
+/// What the updater staged, when something is ready to be applied.
+pub fn staged_action(cx: &mut App) -> Option<StagedAction> {
+    cx.default_global::<Staged>();
+    cx.global::<Staged>().action.clone()
+}
+
+/// What the updater staged for `tag`, when a matching release is ready to be applied.
+fn staged_action_for(cx: &mut App, tag: &str) -> Option<StagedAction> {
+    cx.default_global::<Staged>();
+    let global = cx.global::<Staged>();
+    if global.tag.as_deref() == Some(tag) {
+        global.action.clone()
+    } else {
+        None
+    }
+}
+
+/// Removes the staging directory of a previously staged macOS bundle.
+fn cleanup_staged_bundle(bundle: Option<PathBuf>) {
+    if let Some(bundle) = bundle
+        && let Some(staging) = bundle.parent()
+    {
+        let _ = std::fs::remove_dir_all(staging);
+    }
+}
+
+/// Unconditionally replaces or clears the staged update, cleaning up any previous macOS staging directory.
+fn replace_staged(cx: &mut App, staged: Option<StagedUpdate>) {
+    cx.default_global::<Staged>();
+    let global = cx.global_mut::<Staged>();
+    let previous_bundle = global.bundle.take();
+    match staged {
+        Some(staged) => {
+            global.tag = Some(staged.tag);
+            global.action = Some(staged.action);
+            global.appimage = staged.appimage;
+            global.bundle = staged.bundle;
+        }
+        None => {
+            global.tag = None;
+            global.action = None;
+            global.appimage = None;
+            global.bundle = None;
+        }
+    }
+    cleanup_staged_bundle(previous_bundle);
+}
+
+/// Clears the staged action once it is being applied so a subsequent window does not offer it again.
+fn clear_staged_action(cx: &mut App) {
+    cx.default_global::<Staged>();
+    let global = cx.global_mut::<Staged>();
+    global.tag = None;
+    global.action = None;
+}
+
+/// The bytes of the new AppImage, when the AppImage is the thing that is swapped.
+fn take_appimage(cx: &mut App) -> Option<Vec<u8>> {
+    cx.default_global::<Staged>();
+    cx.global_mut::<Staged>().appimage.take()
+}
+
+/// The bundle of macOS that is ready, when the bundle is the thing that is swapped.
+fn take_bundle(cx: &mut App) -> Option<PathBuf> {
+    cx.default_global::<Staged>();
+    cx.global_mut::<Staged>().bundle.take()
+}
+
+/// What the background thread needs to stage an update.
+pub struct Staging<'a> {
+    /// Where the files of the release are downloaded from.
+    pub base: &'a str,
+    /// The job the requests go through: the proxy of the app and the flag that cancels them.
+    pub job: &'a Job,
+    /// The tag of the release.
+    pub tag: &'a str,
+    /// The version that is running.
+    pub current: &'a str,
+    /// The install this build runs in.
+    pub mode: &'a InstallMode,
+    /// The keys the manifest of the release may be signed with.
+    pub keyring: &'a [ReleaseKey],
+    /// The time the manifest is read at.
+    pub now: DateTime<Utc>,
+    /// The root of the slots, when the launcher told the app where they are.
+    ///
+    /// The launcher knows where the slots are; the detection of the install mode does not always find them. The
+    /// root here is the one the launcher gave, and the one of the install mode is the one to fall back to.
+    pub slot_root: Option<PathBuf>,
+}
+
+/// Downloads the release of the tag and puts it in place, the way the install of this build needs it.
+///
+/// Everything is checked before anything is written: the manifest has to be signed with a key of this build, has to
+/// be the manifest of this release and has to be newer than what is running, and the bytes of the artifact have to
+/// be the ones the manifest names. When anything of that is not so, the reason is the error and nothing is
+/// downloaded and nothing is written: the version that is running keeps running.
+pub fn stage_update(staging: &Staging) -> Result<StagedUpdate, String> {
+    let verified = read_manifest(staging)?;
+    let release = &verified.manifest;
+
+    // The manifest has to be the one of the release that was found.
+    let found = Version::parse(&release.version).ok_or_else(|| format!("the manifest holds the version {:?}", release.version))?;
+    let tag = Version::parse(staging.tag).ok_or_else(|| format!("the tag {:?} is not a version", staging.tag))?;
+    if found != tag {
+        return Err(format!("the manifest is the version {} and not {}", release.version, staging.tag));
+    }
+    // And it has to be newer than what is running: an old release is never put in place.
+    let current = Version::parse(staging.current).ok_or_else(|| format!("the running version {:?} is not a version", staging.current))?;
+    if found <= current {
+        return Err(format!("{} is not newer than the running {current}", release.version));
+    }
+
+    let kind = artifact_kind(staging.mode).ok_or_else(|| "this install takes no artifact of a release".to_string())?;
+    let artifact = manifest::select_artifact(release, std::env::consts::OS, std::env::consts::ARCH, kind).map_err(|error| error.to_string())?;
+    let bytes = download_artifact(staging, artifact)?;
+    // The bytes are what the manifest says they are, before anything is unpacked or written.
+    extract::verify_download(&bytes, artifact.size, &artifact.sha256).map_err(|error| error.to_string())?;
+
+    let tag = staging.tag.to_string();
+    match staging.mode {
+        InstallMode::AbSlot { root } => {
+            let root = staging.slot_root.clone().or_else(slot_root).unwrap_or_else(|| root.clone());
+            let store = SlotStore::new(root);
+            // A manifest that was already taken is never taken again.
+            let state = store.load().map_err(|error| error.to_string())?;
+            if release.seq <= state.last_seq {
+                return Err(format!("the manifest {} is not newer than the last one ({})", release.seq, state.last_seq));
+            }
+            swap::stage_into_inactive_slot(&store, release, artifact, &bytes).map_err(|error| error.to_string())?;
+            Ok(StagedUpdate {
+                tag,
+                action: StagedAction::RestartToSlot,
+                appimage: None,
+                bundle: None,
+            })
+        }
+        InstallMode::WindowsInstallerFallback { installer_dir } => {
+            let path = swap::prepare_windows_installer(installer_dir, release, artifact, &bytes).map_err(|error| error.to_string())?;
+            Ok(StagedUpdate {
+                tag,
+                action: StagedAction::LaunchInstaller {
+                    path,
+                    sha256: artifact.sha256,
+                },
+                appimage: None,
+                bundle: None,
+            })
+        }
+        InstallMode::LinuxAppImage { .. } => Ok(StagedUpdate {
+            tag,
+            action: StagedAction::SwapAppImageAndRestart,
+            // The bytes are kept until the app starts again: the swap happens then.
+            appimage: Some(bytes),
+            bundle: None,
+        }),
+        InstallMode::MacOsBundle { bundle } => {
+            let staged = stage_macos_bundle(artifact, &bytes, bundle)?;
+            Ok(StagedUpdate {
+                tag,
+                action: StagedAction::SwapMacOsBundleAndRestart,
+                appimage: None,
+                bundle: Some(staged),
+            })
+        }
+        InstallMode::NotifyOnly { reason } => Err(reason.clone()),
+    }
+}
+
+/// The kind of the artifact this install needs.
+fn artifact_kind(mode: &InstallMode) -> Option<ArtifactKind> {
+    match mode {
+        InstallMode::AbSlot { .. } => Some(ArtifactKind::Slot),
+        InstallMode::WindowsInstallerFallback { .. } => Some(ArtifactKind::Installer),
+        InstallMode::LinuxAppImage { .. } => Some(ArtifactKind::AppImage),
+        InstallMode::MacOsBundle { .. } => Some(ArtifactKind::MacOsApp),
+        InstallMode::NotifyOnly { .. } => None,
+    }
+}
+
+/// Downloads the manifest of the release and checks the signature over its exact bytes.
+fn read_manifest(staging: &Staging) -> Result<VerifiedManifest, String> {
+    let bytes = download_file(staging, MANIFEST_FILE, MAX_MANIFEST_BYTES)?;
+    let signature = download_file(staging, SIGNATURE_FILE, MAX_MANIFEST_BYTES)?;
+    manifest::verify_at(&bytes, &signature, staging.keyring, staging.now, manifest::running_version()).map_err(|error| error.to_string())
+}
+
+/// Downloads one file of the release.
+fn download_file(staging: &Staging, file: &str, max_bytes: usize) -> Result<Vec<u8>, String> {
+    let url = release_file_url(staging.base, staging.tag, file);
+    let response = http::send_with_timeout(staging.job, Method::Get, &url, &[], Body::None, Some(DOWNLOAD_TIMEOUT)).map_err(|error| format!("{error:#}"))?;
+    if !response.is_success() {
+        return Err(format!("{file}: HTTP {}", response.status));
+    }
+    if response.bytes.len() > max_bytes {
+        return Err(format!("{file} is bigger than {max_bytes} bytes"));
+    }
+    Ok(response.bytes)
+}
+
+/// Downloads the artifact of the release, enforcing the manifest's declared byte limit.
+fn download_artifact(staging: &Staging, artifact: &Artifact) -> Result<Vec<u8>, String> {
+    if artifact.size > MAX_ARTIFACT_BYTES as u64 {
+        return Err(format!(
+            "{} is {} bytes, bigger than the {MAX_ARTIFACT_BYTES} byte limit",
+            artifact.file, artifact.size
+        ));
+    }
+    let url = release_file_url(staging.base, staging.tag, &artifact.file);
+    http::download_bytes_with_timeout(staging.job, &url, artifact.size as usize, DOWNLOAD_TIMEOUT)
+        .map_err(|error| format!("{error:#}"))
+}
+
+/// Unpacks the new bundle of macOS next to the old one, so that the two may be exchanged in one step.
+fn stage_macos_bundle(artifact: &Artifact, bytes: &[u8], bundle: &Path) -> Result<PathBuf, String> {
+    let format = ArchiveFormat::from_file_name(&artifact.file).ok_or_else(|| format!("{} is not an archive this build can unpack", artifact.file))?;
+    let root = bundle.parent().ok_or_else(|| format!("{} has no folder", bundle.display()))?;
+    let budget = Budget::for_files(&artifact.files);
+    let (staging, _extracted) = extract::extract_into_staging(bytes, format, &artifact.files, root, &budget).map_err(|error| error.to_string())?;
+    // The bundle is the .app folder in the folder that was unpacked.
+    let found = std::fs::read_dir(&staging)
+        .map_err(|error| error.to_string())
+        .and_then(|entries| {
+            entries
+                .filter_map(Result::ok)
+                .map(|entry| entry.path())
+                .find(|path| path.extension().is_some_and(|extension| extension == "app"))
+                .ok_or_else(|| "the payload of the release holds no bundle of macOS".to_string())
+        });
+    if found.is_err() {
+        let _ = std::fs::remove_dir_all(&staging);
+    }
+    found
+}
+
+/// The root of the slots, when the launcher started this program: the launcher knows where they are.
+fn slot_root() -> Option<PathBuf> {
+    std::env::var_os(sharex_updater::sys::SLOT_ROOT_ENV)
+        .filter(|value| !value.is_empty())
+        .map(PathBuf::from)
+}
+
+/// What a check needs to know: the proxy of the app, the channel and whether the app may update itself.
+struct CheckRequest {
+    /// Where the releases are listed.
+    base_url: String,
+    /// Where the files of a release are downloaded from.
+    release_base: String,
+    /// The job the requests go through.
+    job: Job,
+    /// The version that is running.
+    current: String,
+    /// Whether the pre-releases are offered too.
+    include_pre_release: bool,
+    /// How long the check may take.
+    timeout: Duration,
+    /// Whether the app may download a release and put it in place.
+    self_update: bool,
+}
+
+/// Builds the job and the flags of an update check, or `None` when `SystemOptions.DisableUpdateCheck` is set.
+fn check_request(config: &sharex_core::settings::ApplicationConfig) -> Option<CheckRequest> {
     if config.disable_update_check() {
         return None;
     }
-    Some((Job { proxy: crate::upload::job_proxy(config), ..Default::default() }, include_pre_release(config.update_channel)))
+    Some(CheckRequest {
+        base_url: API_URL.to_string(),
+        release_base: RELEASE_BASE.to_string(),
+        job: Job {
+            proxy: crate::upload::job_proxy(config),
+            ..Default::default()
+        },
+        current: CURRENT_VERSION.to_string(),
+        include_pre_release: include_pre_release(config.update_channel),
+        timeout: TIMEOUT,
+        // `DisableSelfUpdate`: the check may say that a newer version is there, but nothing is downloaded and
+        // nothing is put in place.
+        self_update: !config.disable_self_update(),
+    })
+}
+
+/// What the check found, and what was staged for it.
+struct Outcome {
+    status: UpdateStatus,
+    staged: Option<StagedUpdate>,
 }
 
 /// Runs a check with the app's proxy and update channel off the UI thread and hands the status to `done` on it.
+///
+/// When the install may be updated by the app itself, the release is downloaded and put in place on the same
+/// thread, before the status is handed over: the window of the update then offers the update that is ready.
 pub fn check_in_background(cx: &mut App, done: impl FnOnce(UpdateStatus, &mut App) + 'static) {
     // `SystemOptions.DisableUpdateCheck`, read before every request: nothing is sent and `done` never runs.
-    let Some((job, pre)) = check_request(&AppState::get(cx).config) else {
+    let Some(request) = check_request(&AppState::get(cx).config) else {
         return;
     };
     cx.spawn(async move |cx| {
-        let status = check_on_thread(API_URL.to_string(), job, CURRENT_VERSION.to_string(), pre, TIMEOUT).await;
-        cx.update(|cx| done(status, cx));
+        let outcome = check_and_stage_on_thread(request).await;
+        cx.update(|cx| {
+            replace_staged(cx, outcome.staged);
+            done(outcome.status, cx);
+        });
     })
     .detach();
+}
+
+/// The check, and the staging of the release it found, on one thread of their own.
+async fn check_and_stage_on_thread(request: CheckRequest) -> Outcome {
+    let (sender, receiver) = async_channel::bounded(1);
+    let spawned = std::thread::Builder::new().name("update-check".into()).spawn(move || {
+        let _ = sender.send_blocking(check_and_stage(&request));
+    });
+    if spawned.is_err() {
+        return Outcome {
+            status: UpdateStatus::Failed,
+            staged: None,
+        };
+    }
+    receiver.recv().await.unwrap_or(Outcome {
+        status: UpdateStatus::Failed,
+        staged: None,
+    })
+}
+
+/// The check, and the staging of the release it found, on the thread that calls it.
+///
+/// The release is downloaded and put in place before the status is given back: the window of the update then
+/// offers the update that is ready. When the install may not be updated by the app itself, or when anything about
+/// the release is not what it must be, nothing is staged and the status is the one of the release: the window
+/// then offers the release page and nothing else.
+fn check_and_stage(request: &CheckRequest) -> Outcome {
+    let status = check(&request.base_url, &request.job, &request.current, request.include_pre_release, request.timeout);
+    let staged = match &status {
+        UpdateStatus::Available(release) if request.self_update => stage_in_background(request, release),
+        _ => None,
+    };
+    Outcome { status, staged }
+}
+
+/// Like [`check_and_stage`], with an explicit install mode, keyring and clock so tests do not depend on the
+/// host environment.
+#[cfg(test)]
+fn check_and_stage_with(
+    request: &CheckRequest,
+    mode: &InstallMode,
+    keyring: &[ReleaseKey],
+    now: DateTime<Utc>,
+) -> Outcome {
+    let status = check(&request.base_url, &request.job, &request.current, request.include_pre_release, request.timeout);
+    let staged = match &status {
+        UpdateStatus::Available(release) if request.self_update => {
+            stage_in_background_with(request, release, mode, keyring, now)
+        }
+        _ => None,
+    };
+    Outcome { status, staged }
+}
+
+/// Downloads the release and puts it in place, when this install may be updated by the app itself.
+fn stage_in_background(request: &CheckRequest, release: &Release) -> Option<StagedUpdate> {
+    let mode = sharex_updater::mode::detect_install_mode();
+    if matches!(mode, InstallMode::AbSlot { .. }) && sharex_core::paths::launcher_path().is_none() {
+        log::info!(
+            "the update of {} is not staged: this install has no launcher to restart into the new slot",
+            release.tag_name
+        );
+        return None;
+    }
+    let keyring = match sharex_updater::keys::keyring() {
+        Ok(keyring) => keyring,
+        Err(error) => {
+            log::info!("the update of {} is not staged: {error}", release.tag_name);
+            return None;
+        }
+    };
+    stage_in_background_with(request, release, &mode, keyring, Utc::now())
+}
+
+fn stage_in_background_with(
+    request: &CheckRequest,
+    release: &Release,
+    mode: &InstallMode,
+    keyring: &[ReleaseKey],
+    now: DateTime<Utc>,
+) -> Option<StagedUpdate> {
+    if let InstallMode::NotifyOnly { reason } = mode {
+        log::info!("the update of {} is not staged: {reason}", release.tag_name);
+        return None;
+    }
+    let staging = Staging {
+        base: &request.release_base,
+        job: &request.job,
+        tag: &release.tag_name,
+        current: &request.current,
+        mode,
+        keyring,
+        now,
+        slot_root: slot_root(),
+    };
+    match stage_update(&staging) {
+        Ok(staged) => {
+            log::info!("the update of {} is ready", release.tag_name);
+            Some(staged)
+        }
+        Err(error) => {
+            log::info!("the update of {} is not staged: {error}", release.tag_name);
+            None
+        }
+    }
 }
 
 /// `GitHubUpdateManager.UpdateCheckInterval`.
@@ -348,14 +823,39 @@ impl gpui::Global for AutoUpdate {}
 pub fn auto_check(cx: &mut App) {
     configure_auto_check(cx);
     let mut allowed = should_auto_check(&AppState::get(cx).config);
+    let mut channel = AppState::get(cx).config.update_channel;
     cx.observe_global::<AppState>(move |cx| {
         let now = should_auto_check(&AppState::get(cx).config);
+        let now_channel = AppState::get(cx).config.update_channel;
         if now != allowed {
             allowed = now;
+            channel = now_channel;
             configure_auto_check(cx);
+        } else if now_channel != channel {
+            channel = now_channel;
+            // The channel changed: the check runs now, so that the releases of the new channel are looked at at
+            // once and not an hour later.
+            if now {
+                check_now(cx);
+            }
         }
     })
     .detach();
+}
+
+/// A check now, with the rules of the timer: nothing when the person declined an update this run or the update
+/// window is open.
+fn check_now(cx: &mut App) {
+    if cx.global::<AutoUpdate>().declined || update_window_open(cx) {
+        return;
+    }
+    check_in_background(cx, |status, cx| {
+        if let UpdateStatus::Available(release) = status
+            && !cx.global::<AutoUpdate>().declined
+        {
+            open_window(release, Opener::Timer { activate: false }, cx);
+        }
+    });
 }
 
 fn configure_auto_check(cx: &mut App) {
@@ -479,6 +979,8 @@ fn open_window(release: Release, opener: Opener, cx: &mut App) {
         }
         // Kept as the window opens, so that a second request finds it.
         cx.global_mut::<OpenUpdateWindow>().0 = window.window_handle().downcast::<UpdateWindow>();
+        // The update that is ready, when the background thread staged one for this exact release.
+        let staged = staged_action_for(cx, &release.tag_name);
         cx.new(|cx| {
             if matches!(opener, Opener::Timer { .. }) {
                 // `if (StartAsync(...) == DialogResult.No) AutoUpdateEnabled = false`: closed any way but Open release page.
@@ -492,6 +994,7 @@ fn open_window(release: Release, opener: Opener, cx: &mut App) {
             UpdateWindow {
                 opened_release_page: false,
                 release,
+                staged,
                 focus: sharex_ui::focus::initial_focus(window, cx),
                 height: Rc::new(Cell::new(0.0)),
                 fit: Rc::new(RefCell::new(Fit::default())),
@@ -516,6 +1019,8 @@ struct UpdateWindow {
     /// Open release page was clicked (`DialogResult.Yes`).
     opened_release_page: bool,
     release: Release,
+    /// What the updater staged, when something is ready to be applied.
+    staged: Option<StagedAction>,
     focus: FocusHandle,
     /// The content's natural height, measured each frame, and the window fitted to it.
     height: Rc<Cell<f32>>,
@@ -577,11 +1082,34 @@ impl Render for UpdateWindow {
             .gap(px(18.0))
             .child(text_block(15.0, lh).font_weight(FontWeight::NORMAL).child(format!("{current}\n{latest}")))
             .children(notes_part);
+        // The button of the update that is ready: "Restart to update" for the slot, the AppImage and the bundle
+        // of macOS, and "Install update" for the installer of Windows. Without a staged update there is none, and
+        // the release page is the way out.
+        let staged_button = match self.staged.clone() {
+            Some(StagedAction::LaunchInstaller { path, sha256 }) => Some(content_text(
+                dialog_button("install-update", tr(m::UpdateMessageWindow_InstallUpdate), 96.0, true, true, &p),
+            )
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.staged = None;
+                close(window, cx);
+                install_update(&path, &sha256, cx);
+            }))),
+            Some(_) => Some(content_text(
+                dialog_button("restart-to-update", tr(m::UpdateMessageWindow_RestartToUpdate), 96.0, true, true, &p),
+            )
+            .on_click(cx.listener(|this, _, window, cx| {
+                let action = this.staged.take();
+                close(window, cx);
+                apply_staged_update(action, cx);
+            }))),
+            None => None,
+        };
         // `StackPanel Orientation="Horizontal" Spacing="7" HorizontalAlignment="Right"`.
         let footer = div()
             .flex()
             .justify_end()
             .gap(px(7.0))
+            .children(staged_button)
             .child(
                 content_text(dialog_button("open-release", tr(m::UpdateMessageWindow_OpenReleasePage), 96.0, true, true, &p)).on_click(cx.listener(
                     move |this, _, window, cx| {
@@ -640,10 +1168,138 @@ impl Render for UpdateWindow {
     }
 }
 
+/// Puts the staged update in place and starts ShareX again.
+///
+/// The AppImage and the bundle of macOS are put in place first, so that the program that starts again is the new
+/// one. The installer of Windows does it itself: it closes ShareX and starts it again when it is done.
+fn apply_staged_update(action: Option<StagedAction>, cx: &mut App) {
+    clear_staged_action(cx);
+    match action {
+        Some(StagedAction::RestartToSlot) => restart_to_update(cx),
+        Some(StagedAction::SwapAppImageAndRestart) => {
+            let Some(bytes) = take_appimage(cx) else { return };
+            if !swap_appimage(&bytes) {
+                return;
+            }
+            restart_to_update(cx);
+        }
+        Some(StagedAction::SwapMacOsBundleAndRestart) => {
+            let Some(bundle) = take_bundle(cx) else { return };
+            if !swap_macos_bundle(&bundle) {
+                return;
+            }
+            restart_to_update(cx);
+        }
+        Some(StagedAction::LaunchInstaller { path, sha256 }) => install_update(&path, &sha256, cx),
+        None => {}
+    }
+}
+
+/// Starts ShareX again with the new version and leaves.
+fn restart_to_update(cx: &mut App) {
+    let path = effective_executable_path();
+    if path.as_os_str().is_empty() {
+        log::error!("the update is ready, but the program to start again is not known");
+        return;
+    }
+    // The flags that set this instance up (portable, sandbox, a folder of its own) go with it, so that the new
+    // version runs the way this one does.
+    let mut arguments: Vec<String> = std::env::args()
+        .skip(1)
+        .filter(|argument| {
+            (argument.starts_with('-') || argument.starts_with('/'))
+                && crate::is_process_setup_flag(argument.trim_start_matches(['-', '/']))
+        })
+        .collect();
+    // The new instance waits for this one to be gone, so that it gets the channel of the single instance.
+    arguments.push("-restart-after".to_string());
+    arguments.push(std::process::id().to_string());
+    if let Err(error) = std::process::Command::new(&path).args(&arguments).spawn() {
+        log::error!("starting {} again failed: {error}", path.display());
+        return;
+    }
+    crate::exit(cx);
+}
+
+/// The program to start when ShareX starts itself again: the launcher when the launcher started this program, so
+/// that the version in the other slot is the one that starts; the AppImage when the program runs from one, so that
+/// the new file is the one that starts; the program itself otherwise.
+pub fn effective_executable_path() -> PathBuf {
+    if let Some(appimage) = sharex_updater::sys::appimage_path() {
+        return appimage;
+    }
+    // The launcher when the launcher started this program: the path of it is checked, so that a path of the
+    // environment that points at another program is never started.
+    sharex_core::paths::effective_executable_path().unwrap_or_default()
+}
+
+/// Puts the new AppImage in the place of the old one.
+fn swap_appimage(bytes: &[u8]) -> bool {
+    let Some(path) = sharex_updater::sys::appimage_path() else {
+        log::error!("the AppImage is not known, so it was not swapped");
+        return false;
+    };
+    match swap::swap_linux_appimage(&path, bytes) {
+        Ok(_) => true,
+        Err(error) => {
+            log::error!("the AppImage was not swapped: {error}");
+            false
+        }
+    }
+}
+
+/// Exchanges the bundle of macOS with the one that is ready.
+fn swap_macos_bundle(staged: &Path) -> bool {
+    let Some(team) = sharex_updater::sys::macos_team_id() else {
+        log::error!("the bundle of macOS is not signed with Developer ID, so it was not swapped");
+        return false;
+    };
+    let Some(bundle) = current_bundle() else {
+        log::error!("the bundle of macOS is not known, so it was not swapped");
+        return false;
+    };
+    match swap::swap_macos_bundle(&bundle, staged, &team) {
+        Ok(()) => {
+            // The folder the bundle was unpacked into is empty now that the bundle is in its place.
+            if let Some(folder) = staged.parent() {
+                let _ = std::fs::remove_dir_all(folder);
+            }
+            true
+        }
+        Err(error) => {
+            log::error!("the bundle of macOS was not swapped: {error}");
+            false
+        }
+    }
+}
+
+/// The bundle of macOS this program runs from.
+fn current_bundle() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    exe.ancestors()
+        .find(|ancestor| {
+            ancestor
+                .file_name()
+                .and_then(|name| name.to_str())
+                .is_some_and(|name| name.ends_with(".app"))
+        })
+        .map(Path::to_path_buf)
+}
+
+/// Runs the installer of the release and leaves: the installer closes ShareX and starts it again when it is done.
+fn install_update(path: &Path, sha256: &Digest, cx: &mut App) {
+    clear_staged_action(cx);
+    match swap::launch_windows_installer(path, sha256) {
+        Ok(()) => crate::exit(cx),
+        Err(error) => log::error!("the installer of the release was not started: {error}"),
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::io::{Read, Write};
+    use ed25519_dalek::Signer;
+    use std::io::{Cursor, Read, Write};
 
     #[test]
     fn only_the_first_hourly_update_window_takes_the_focus() {
@@ -904,5 +1560,304 @@ mod tests {
     #[test]
     fn this_build_has_a_version() {
         assert!(Version::parse(CURRENT_VERSION).is_some());
+    }
+
+    // The staging of a release: a signed manifest, the file of the release and the install that takes it.
+
+    /// The seed of the key the tests sign with. It signs nothing outside the tests.
+    const TEST_SEED: [u8; 32] = [7; 32];
+    /// The id the test keyring gives the test key.
+    const TEST_KEY_ID: &str = "sharex-release-2026-01";
+    /// The version the test release is.
+    const TEST_VERSION: &str = "0.3.0";
+    /// The tag of the test release.
+    const TEST_TAG: &str = "v0.3.0";
+    /// The version that is running in the tests.
+    const TEST_CURRENT: &str = "0.1.0";
+
+    /// The signing key of the tests.
+    fn test_signing_key() -> ed25519_dalek::SigningKey {
+        ed25519_dalek::SigningKey::from_bytes(&TEST_SEED)
+    }
+
+    /// The keyring of the tests: the test key under the id the manifests name.
+    fn test_keyring() -> Vec<sharex_updater::keys::ReleaseKey> {
+        vec![sharex_updater::keys::ReleaseKey {
+            id: TEST_KEY_ID,
+            key: test_signing_key().verifying_key().to_bytes(),
+            valid_until: Some("2028-01-01"),
+        }]
+    }
+
+    /// The time the tests read a manifest at. It is a fixed moment, so that the tests say the same thing in a
+    /// year as they say today.
+    fn test_now() -> DateTime<Utc> {
+        "2026-12-11T12:00:00Z".parse().expect("a time")
+    }
+
+    /// The bytes of the program of a slot.
+    fn program() -> Vec<u8> {
+        b"the program of the slot".to_vec()
+    }
+
+    /// The payload of a slot: a gzipped tarball with the program of the slot at the top of it.
+    fn slot_archive() -> Vec<u8> {
+        let mut builder = tar::Builder::new(Vec::new());
+        let bytes = program();
+        let mut header = tar::Header::new_gnu();
+        header.set_size(bytes.len() as u64);
+        header.set_mode(0o755);
+        header.set_cksum();
+        builder
+            .append_data(&mut header, sharex_updater::sys::slot_executable_name(), Cursor::new(bytes))
+            .expect("the entry is written");
+        let tarball = builder.into_inner().expect("the tarball is finished");
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(&tarball).expect("the tarball is compressed");
+        encoder.finish().expect("the compression is finished")
+    }
+
+    /// The manifest of the test release, with the artifact of this system.
+    fn test_manifest() -> sharex_updater::manifest::ReleaseManifest {
+        let archive = slot_archive();
+        let bytes = program();
+        sharex_updater::manifest::ReleaseManifest {
+            schema: sharex_updater::manifest::SCHEMA,
+            product: sharex_updater::manifest::PRODUCT.to_string(),
+            repo: sharex_updater::manifest::REPO.to_string(),
+            key_id: TEST_KEY_ID.to_string(),
+            seq: 17,
+            version: TEST_VERSION.to_string(),
+            channel: sharex_updater::manifest::Channel::Stable,
+            issued_at: "2026-12-11T00:00:00Z".to_string(),
+            expires_at: Some("2027-06-11T00:00:00Z".to_string()),
+            min_updater_version: None,
+            artifacts: vec![sharex_updater::manifest::Artifact {
+                id: "slot".to_string(),
+                kind: sharex_updater::manifest::ArtifactKind::Slot,
+                os: std::env::consts::OS.to_string(),
+                arch: std::env::consts::ARCH.to_string(),
+                file: format!("ShareX-{TEST_VERSION}-slot.tar.gz"),
+                size: archive.len() as u64,
+                sha256: sharex_updater::manifest::Digest::of(&archive),
+                files: vec![sharex_updater::manifest::ManifestFile {
+                    path: sharex_updater::sys::slot_executable_name().to_string(),
+                    sha256: sharex_updater::manifest::Digest::of(&bytes),
+                    size: bytes.len() as u64,
+                }],
+            }],
+        }
+    }
+
+    /// The bytes of the test manifest and the signature over them.
+    fn signed_manifest() -> (Vec<u8>, Vec<u8>) {
+        let bytes = serde_json::to_vec(&test_manifest()).expect("the manifest is written");
+        let signature = test_signing_key().sign(&bytes).to_bytes().to_vec();
+        (bytes, signature)
+    }
+
+    /// A folder of the tests, made fresh.
+    fn temp_root(name: &str) -> PathBuf {
+        let path = std::env::temp_dir().join(format!("sharex-app-update-test-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&path);
+        std::fs::create_dir_all(&path).expect("the folder is made");
+        // The path of the folder may go through a link (/tmp on some systems); the slots refuse such a root.
+        path.canonicalize().unwrap_or(path)
+    }
+
+    /// Serves the given bodies one per connection on a local port; the thread ends after the last.
+    ///
+    /// A body of None is answered with 404, so that a file of the release that is not there is a file that is
+    /// not there.
+    fn serve_parts(bodies: Vec<Option<Vec<u8>>>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let handle = std::thread::spawn(move || {
+            let mut requests = Vec::new();
+            for body in bodies {
+                let Ok((mut stream, _)) = listener.accept() else { break };
+                let mut buf = [0u8; 4096];
+                let n = stream.read(&mut buf).unwrap_or(0);
+                requests.push(String::from_utf8_lossy(&buf[..n]).into_owned());
+                let (status, body) = match body {
+                    Some(bytes) => ("200 OK", bytes),
+                    None => ("404 Not Found", b"not there".to_vec()),
+                };
+                let head = format!(
+                    "HTTP/1.1 {status}\r\nContent-Type: application/octet-stream\r\nContent-Length: {}\r\nConnection: close\r\n\r\n",
+                    body.len()
+                );
+                let _ = stream.write_all(head.as_bytes());
+                let _ = stream.write_all(&body);
+                let _ = stream.flush();
+            }
+            requests
+        });
+        (base, handle)
+    }
+
+    /// Serves the given bodies one per connection, all of them with 200.
+    fn serve_bytes(bodies: Vec<Vec<u8>>) -> (String, std::thread::JoinHandle<Vec<String>>) {
+        serve_parts(bodies.into_iter().map(Some).collect())
+    }
+
+    /// The releases the API of GitHub would answer with: one release that is newer than the tests' version.
+    fn releases_json() -> Vec<u8> {
+        br#"[{"tag_name":"v0.3.0","html_url":"https://github.com/ShareX/ShareX-Rust/releases/tag/v0.3.0","body":"notes","prerelease":false,"draft":false,"published_at":"2026-12-11T00:00:00Z"}]"#
+            .to_vec()
+    }
+
+    /// The request of a check that may stage the release it finds.
+    fn request(base_url: String, release_base: String, self_update: bool) -> CheckRequest {
+        CheckRequest {
+            base_url,
+            release_base,
+            job: Job::default(),
+            current: TEST_CURRENT.to_string(),
+            include_pre_release: false,
+            timeout: T,
+            self_update,
+        }
+    }
+
+    #[test]
+    fn a_signed_release_is_staged_in_the_slot_that_is_not_running() {
+        let (manifest, signature) = signed_manifest();
+        let artifact = slot_archive();
+        // The staging asks for the manifest, its signature and the artifact: the list of the releases is not
+        // asked for here, the check has found the release already.
+        let (base, server) = serve_bytes(vec![manifest, signature, artifact]);
+        let root = temp_root("signed");
+        let mode = InstallMode::AbSlot {
+            root: root.clone(),
+        };
+        let keyring = test_keyring();
+        let job = Job::default();
+        let staging = Staging {
+            base: &base,
+            job: &job,
+            tag: TEST_TAG,
+            current: TEST_CURRENT,
+            mode: &mode,
+            keyring: &keyring,
+            now: test_now(),
+            slot_root: Some(root.clone()),
+        };
+        let staged = stage_update(&staging).expect("the release is staged");
+        assert_eq!(staged.action, StagedAction::RestartToSlot);
+        assert!(staged.appimage.is_none());
+        assert!(staged.bundle.is_none());
+
+        // The program of the new version is in the slot that is not running, and the state says that it waits
+        // to be tried.
+        let store = SlotStore::new(root.clone());
+        let state = store.load().expect("the state is read");
+        let pending = state.pending.expect("the new slot waits to be tried");
+        assert_eq!(pending.version, TEST_VERSION);
+        let program_path = root
+            .join(pending.slot.directory())
+            .join(sharex_updater::sys::slot_executable_name());
+        assert_eq!(std::fs::read(&program_path).expect("the program is there"), program());
+
+        // The manifest, its signature and the artifact came from the release.
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3);
+        assert!(requests[0].contains(MANIFEST_FILE), "{}", requests[0]);
+        assert!(requests[1].contains(SIGNATURE_FILE), "{}", requests[1]);
+    }
+
+    #[test]
+    fn a_release_without_a_signature_is_not_staged_and_the_release_page_is_offered() {
+        let (manifest, _) = signed_manifest();
+        // The signature of the manifest is not there.
+        let (base, server) = serve_parts(vec![Some(releases_json()), Some(manifest), None]);
+        let mode = InstallMode::AbSlot {
+            root: temp_root("missing-sig"),
+        };
+        let keyring = test_keyring();
+        let outcome = check_and_stage_with(&request(base.clone(), base, true), &mode, &keyring, test_now());
+        match outcome.status {
+            UpdateStatus::Available(release) => assert_eq!(release.tag_name, TEST_TAG),
+            other => panic!("{other:?}"),
+        }
+        assert!(outcome.staged.is_none(), "nothing may be staged");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3, "the artifact may not be asked for");
+    }
+
+    #[test]
+    fn a_release_with_a_tampered_signature_is_not_staged_and_the_release_page_is_offered() {
+        let (manifest, signature) = signed_manifest();
+        // One byte of the signature is changed: the signature does not verify over the manifest any more.
+        let mut tampered = signature;
+        tampered[0] ^= 0xff;
+        let (base, server) = serve_bytes(vec![releases_json(), manifest, tampered]);
+        let mode = InstallMode::AbSlot {
+            root: temp_root("tampered-sig"),
+        };
+        let keyring = test_keyring();
+        let outcome = check_and_stage_with(&request(base.clone(), base, true), &mode, &keyring, test_now());
+        match outcome.status {
+            UpdateStatus::Available(release) => assert_eq!(release.tag_name, TEST_TAG),
+            other => panic!("{other:?}"),
+        }
+        assert!(outcome.staged.is_none(), "nothing may be staged");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 3, "the artifact may not be asked for");
+    }
+
+    #[test]
+    fn a_release_with_an_unsigned_manifest_is_not_staged() {
+        let (manifest, _) = signed_manifest();
+        // The signature is over other bytes: the manifest was changed after it was signed.
+        let other = test_signing_key().sign(b"something else").to_bytes().to_vec();
+        let (base, server) = serve_bytes(vec![releases_json(), manifest, other]);
+        let mode = InstallMode::AbSlot {
+            root: temp_root("unsigned-manifest"),
+        };
+        let keyring = test_keyring();
+        let outcome = check_and_stage_with(&request(base.clone(), base, true), &mode, &keyring, test_now());
+        assert!(matches!(outcome.status, UpdateStatus::Available(_)));
+        assert!(outcome.staged.is_none(), "nothing may be staged");
+        server.join().unwrap();
+    }
+
+    #[test]
+    fn disable_self_update_downloads_nothing_and_stages_nothing() {
+        let config: sharex_core::settings::ApplicationConfig =
+            serde_json::from_str(r#"{"DisableSelfUpdate":true}"#).unwrap();
+        assert!(config.disable_self_update_key());
+        assert!(config.disable_self_update());
+        // The check still runs, but it never stages anything.
+        assert!(!check_request(&config).expect("the check runs").self_update);
+
+        // Only the list of the releases is asked for; the files of the release are not.
+        let (base, server) = serve_bytes(vec![releases_json()]);
+        let outcome = check_and_stage(&request(base.clone(), base, false));
+        match outcome.status {
+            UpdateStatus::Available(release) => assert_eq!(release.tag_name, TEST_TAG),
+            other => panic!("{other:?}"),
+        }
+        assert!(outcome.staged.is_none(), "nothing may be staged");
+        let requests = server.join().unwrap();
+        assert_eq!(requests.len(), 1, "only the releases may be asked for");
+    }
+
+    #[test]
+    fn disable_update_check_switches_the_self_update_off_as_well() {
+        let config: sharex_core::settings::ApplicationConfig =
+            serde_json::from_str(r#"{"DisableUpdateCheck":true}"#).unwrap();
+        assert!(config.disable_self_update());
+        assert!(check_request(&config).is_none(), "the check itself is off");
+    }
+
+    #[test]
+    fn the_self_update_is_on_when_nothing_switches_it_off() {
+        let config = sharex_core::settings::ApplicationConfig::default();
+        assert!(!config.disable_self_update());
+        // A machine whose registry sets the DisableUpdateCheck policy never stages anything either.
+        if !sharex_core::sys::disable_update_check_policy() {
+            assert!(check_request(&config).expect("the check runs").self_update);
+        }
     }
 }
