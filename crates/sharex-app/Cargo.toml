@@ -81,7 +81,7 @@ windows-sys = { version = "0.61", features = ["Win32_Devices_Display", "Win32_Fo
 # The system accent color and its change event (`UISettings`), as Avalonia reads them, and the taskbar button's
 # progress (`ITaskbarList3`, `TaskbarManager`), and the startup shortcut (`IShellLinkW`; `GetPath` needs
 # `Win32_Storage_FileSystem`). GPUI already builds this version with these features.
-windows = { version = "0.62", features = ["UI_ViewManagement", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }
+windows = { version = "0.101", features = ["UI_ViewManagement", "Win32_Storage_FileSystem", "Win32_System_Com", "Win32_UI_Shell"] }
 
 [target.'cfg(any(windows, target_os = "macos"))'.dependencies]
 tray-icon = { version = "0.28", default-features = false }
