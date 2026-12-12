@@ -40,7 +40,7 @@ windows-core = "0.101"
 # The save dialog with file types (`save_dialog`, #852): the XDG desktop portal's FileChooser, as GPUI's own save prompt
 # asks it, over the ShareX window it belongs to (`wayland` for that window's identifier on Wayland, which the raw window
 # handle gives). GPUI already builds this version with `async-io`, `file_chooser` and `wayland`.
-ashpd = { version = "0.13", default-features = false, features = ["async-io", "file_chooser", "wayland"] }
+ashpd = { version = "0.14", default-features = false, features = ["async-io", "file_chooser", "wayland"] }
 raw-window-handle = "0.6"
 # Window places, keeping on top, owners, the work area and the monitors on X11 (`sys/x11.rs`): the version
 # `sharex-capture` already builds, its pure Rust connection, and RandR for the monitor list (`GetMonitors`, as
