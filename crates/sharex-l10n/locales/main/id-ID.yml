@@ -485,6 +485,8 @@ main:
   IntegrationHelpers_EditWithShareX: "Edit di editor gambar ShareX"
   IntegrationHelpers_EditWithShareXPhotoEditor: "Edit di editor foto ShareX"
   IntegrationHelpers_UploadWithShareX: "Unggah dengan ShareX"
+  IntegrationTakeover_Failed: "Opsi berikut tidak dapat dipindahkan ke ShareX ini:\n\n{0}\n\nAnda dapat mengaktifkannya di pengaturan aplikasi."
+  IntegrationTakeover_Message: "ShareX lain di komputer ini masih mengaktifkan opsi berikut:\n\n{0}\n\nApakah Anda ingin memindahkannya ke ShareX ini? ShareX yang lain tidak dihapus, dan Anda dapat mengubah opsi ini nanti di pengaturan aplikasi."
   LargeFileUploadWarningWindow_Cancel: "Batal"
   LargeFileUploadWarningWindow_Continue: "Lanjutkan"
   LargeFileUploadWarningWindow_DontShowAgain: "Jangan tampilkan pesan ini lagi."

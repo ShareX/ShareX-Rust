@@ -484,6 +484,8 @@ main:
   IntegrationHelpers_EditWithShareX: "Im ShareX-Bildeditor bearbeiten"
   IntegrationHelpers_EditWithShareXPhotoEditor: "Im ShareX-Fotoeditor bearbeiten"
   IntegrationHelpers_UploadWithShareX: "Mit ShareX hochladen"
+  IntegrationTakeover_Failed: "Diese Optionen konnten nicht in dieses ShareX übernommen werden:\n\n{0}\n\nSie können sie in den Anwendungseinstellungen aktivieren."
+  IntegrationTakeover_Message: "Eine andere ShareX-Installation auf diesem Computer hat diese Optionen noch aktiviert:\n\n{0}\n\nMöchten Sie sie in dieses ShareX übernehmen? Die andere ShareX-Installation wird nicht entfernt, und Sie können diese Optionen später in den Anwendungseinstellungen ändern."
   LargeFileUploadWarningWindow_Cancel: "Abbrechen"
   LargeFileUploadWarningWindow_Continue: "Fortfahren"
   LargeFileUploadWarningWindow_DontShowAgain: "Diese Meldung nicht mehr anzeigen."

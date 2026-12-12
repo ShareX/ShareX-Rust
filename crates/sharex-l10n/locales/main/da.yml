@@ -484,6 +484,8 @@ main:
   IntegrationHelpers_EditWithShareX: "Rediger i ShareX-billedredigering"
   IntegrationHelpers_EditWithShareXPhotoEditor: "Rediger i ShareX-fotoredigering"
   IntegrationHelpers_UploadWithShareX: "Upload med ShareX"
+  IntegrationTakeover_Failed: "Disse indstillinger kunne ikke flyttes til denne ShareX:\n\n{0}\n\nDu kan slå dem til under programindstillinger."
+  IntegrationTakeover_Message: "En anden ShareX på denne computer har stadig disse indstillinger slået til:\n\n{0}\n\nVil du flytte dem til denne ShareX? Den anden ShareX bliver ikke fjernet, og du kan ændre disse indstillinger senere under programindstillinger."
   LargeFileUploadWarningWindow_Cancel: "Annuller"
   LargeFileUploadWarningWindow_Continue: "Fortsæt"
   LargeFileUploadWarningWindow_DontShowAgain: "Vis ikke det her meddelelsen igen."

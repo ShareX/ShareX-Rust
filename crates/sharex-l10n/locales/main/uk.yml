@@ -485,6 +485,8 @@ main:
   IntegrationHelpers_EditWithShareX: "Редагувати в редакторі зображень ShareX"
   IntegrationHelpers_EditWithShareXPhotoEditor: "Редагувати у фоторедакторі ShareX"
   IntegrationHelpers_UploadWithShareX: "Вивантажити з ShareX"
+  IntegrationTakeover_Failed: "Не вдалося перенести ці параметри до цього ShareX:\n\n{0}\n\nЇх можна ввімкнути в налаштуваннях програми."
+  IntegrationTakeover_Message: "В іншій копії ShareX на цьому комп’ютері досі ввімкнено ці параметри:\n\n{0}\n\nПеренести їх до цього ShareX? Іншу копію ShareX не буде видалено, а ці параметри можна змінити пізніше в налаштуваннях програми."
   LargeFileUploadWarningWindow_Cancel: "Скасувати"
   LargeFileUploadWarningWindow_Continue: "Продовжити"
   LargeFileUploadWarningWindow_DontShowAgain: "Більше не показувати це повідомлення."

@@ -485,6 +485,8 @@ main:
   IntegrationHelpers_EditWithShareX: "Editar en el editor de imágenes de ShareX"
   IntegrationHelpers_EditWithShareXPhotoEditor: "Editar en el editor de fotos de ShareX"
   IntegrationHelpers_UploadWithShareX: "Subir with ShareX"
+  IntegrationTakeover_Failed: "No se pudieron mover estas opciones a este ShareX:\n\n{0}\n\nPuedes activarlas en la configuración de la aplicación."
+  IntegrationTakeover_Message: "Otra instalación de ShareX en este equipo todavía tiene activadas estas opciones:\n\n{0}\n\n¿Quieres moverlas a este ShareX? La otra instalación de ShareX no se elimina y puedes cambiar estas opciones más tarde en la configuración de la aplicación."
   LargeFileUploadWarningWindow_Cancel: "Cancelar"
   LargeFileUploadWarningWindow_Continue: "Continuar"
   LargeFileUploadWarningWindow_DontShowAgain: "No volver a mostrar este mensaje."
