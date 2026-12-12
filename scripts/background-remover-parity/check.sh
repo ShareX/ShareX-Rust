@@ -8,6 +8,8 @@
 # example's diff: premultiplied, largest channel difference and the share of pixels further apart than 2 and 16).
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# The C# app is not tracked; put it at legacy/ (scripts/legacy.rev) if it is not there yet.
+bash "$ROOT/scripts/fetch-legacy.sh"
 R="$ROOT/target/bg-ref"
 mkdir -p "$R"
 EXE="$R/bin/BgRef"; [ -f "$EXE.exe" ] && EXE="$EXE.exe"

@@ -1,4 +1,5 @@
-# The C# app's build output and tools are ignored in legacy/.gitignore.
+# The C# app, the visual and behavioural reference, fetched by scripts/fetch-legacy.sh (not tracked).
+/legacy/
 
 # The C# parity checkers in scripts/ (dotnet build output) and Python caches.
 /scripts/**/bin/

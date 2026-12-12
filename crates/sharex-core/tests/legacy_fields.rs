@@ -18,7 +18,7 @@ fn rt<T: serde::Serialize + serde::de::DeserializeOwned>(v: Value) -> Result<Val
 #[test]
 fn rust_settings_fields_match_the_legacy_classes() {
     let Some(legacy) = legacy_cs::legacy_root(env!("CARGO_MANIFEST_DIR")) else {
-        eprintln!("legacy_fields: SKIPPED, no legacy/ folder next to the workspace");
+        eprintln!("legacy_fields: SKIPPED, no legacy/ folder next to the workspace (run scripts/fetch-legacy.sh)");
         return;
     };
     let fixtures = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../sharex-uploaders/tests/fixtures");

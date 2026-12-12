@@ -17,10 +17,17 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
-/// The repository's legacy C# tree, `<workspace>/legacy`, from a crate's `CARGO_MANIFEST_DIR`.
+/// The C# app's tree, `<workspace>/legacy`, from a crate's `CARGO_MANIFEST_DIR`. The repository does not track it:
+/// `scripts/fetch-legacy.sh` puts it there. `None` (the test skips) without it, unless `SHAREX_REQUIRE_LEGACY` is set,
+/// as CI sets it where it fetches `legacy/`. A folder without the sources (only the C# build output left behind by a
+/// branch switch) counts as none, or the tests would find no class and compare nothing.
 pub fn legacy_root(manifest_dir: &str) -> Option<PathBuf> {
     let root = Path::new(manifest_dir).join("../../legacy");
-    root.is_dir().then_some(root)
+    let present = root.join("ShareX.sln").is_file() && root.join("ShareX.UploadersLib/UploadersConfig.cs").is_file();
+    if !present && std::env::var_os("SHAREX_REQUIRE_LEGACY").is_some() {
+        panic!("{}: no C# sources (run scripts/fetch-legacy.sh)", root.display());
+    }
+    present.then_some(root)
 }
 
 // ---------------------------------------------------------------------------------------------------------

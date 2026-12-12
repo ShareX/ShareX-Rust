@@ -6,11 +6,11 @@ name: Rust
 on:
   push:
     branches: [rust]
-    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml", ".github/scripts/**", "scripts/third-party-notices.py", "packaging/licenses/**", "legacy/**", "docs/rust/DIFFERENCES.md", "scripts/check-differences.sh"]
+    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml", ".github/scripts/**", "scripts/third-party-notices.py", "packaging/licenses/**", "scripts/legacy.rev", "scripts/fetch-legacy.sh", "docs/rust/DIFFERENCES.md", "scripts/check-differences.sh"]
   pull_request:
     branches: [rust]
     types: [opened, synchronize, reopened, labeled]
-    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml", ".github/scripts/**", "scripts/third-party-notices.py", "packaging/licenses/**", "legacy/**", "docs/rust/DIFFERENCES.md", "scripts/check-differences.sh"]
+    paths: ["crates/**", "benchmarking/**", "Cargo.toml", "Cargo.lock", ".github/workflows/rust.yml", ".github/scripts/**", "scripts/third-party-notices.py", "packaging/licenses/**", "scripts/legacy.rev", "scripts/fetch-legacy.sh", "docs/rust/DIFFERENCES.md", "scripts/check-differences.sh"]
   schedule:
     # 15:00 UTC is 01:00 in Brisbane. Skipped when nothing Rust changed in the last day.
     - cron: "0 15 * * *"
@@ -45,7 +45,7 @@ jobs:
           fetch-depth: 100
       - id: check
         run: |
-          last=$(git log -1 --format=%ct -- crates benchmarking legacy Cargo.toml Cargo.lock .github/workflows/rust.yml .github/scripts)
+          last=$(git log -1 --format=%ct -- crates benchmarking scripts/legacy.rev Cargo.toml Cargo.lock .github/workflows/rust.yml .github/scripts)
           age=$(( $(date +%s) - ${last:-0} ))
           echo "Last Rust change ${age}s ago"
           echo "changed=$([ "$age" -lt 90000 ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
@@ -121,10 +121,18 @@ jobs:
           prefix-key: v2-ci
           save-if: ${{ github.ref == 'refs/heads/rust' && (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') }}
 
+      # The C# app is not tracked: fetch it (scripts/legacy.rev) for the tests that compare with its sources. Linux
+      # only, as they read files and run the same everywhere; SHAREX_REQUIRE_LEGACY makes them fail rather than skip
+      # should legacy/ be missing.
+      - name: Fetch the C# app into legacy/
+        if: runner.os == 'Linux'
+        run: |
+          bash scripts/fetch-legacy.sh
+          echo "SHAREX_REQUIRE_LEGACY=1" >> "$GITHUB_ENV"
+
       - name: Check third-party notices can be written
         if: runner.os == 'Linux'
         run: python3 scripts/third-party-notices.py --check
-
       # AGENTS.md §4: every chosen difference from the C# app has a complete row whose test exists.
       - name: Check DIFFERENCES.md
         if: runner.os == 'Linux'

@@ -10,6 +10,8 @@
 # smart filters do, on an unpremultiplied bitmap (INPUT=<png> picks another input, one with translucent pixels).
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# The C# app is not tracked; put it at legacy/ (scripts/legacy.rev) if it is not there yet.
+bash "$ROOT/scripts/fetch-legacy.sh"
 R="$ROOT/target/effect-ref"
 mkdir -p "$R/out"
 EXE="$R/bin/EffectRef"; [ -f "$EXE.exe" ] && EXE="$EXE.exe"

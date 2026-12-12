@@ -4,11 +4,9 @@
 Usage: affected-packages.py <base-commit> <head-commit>
 
 Prints `--workspace` when a change can reach every package (the root Cargo.toml or Cargo.lock, the toolchain or cargo
-config, or the CI files). A file in legacy/ counts for the packages whose tests compare with it: the ones whose source
-names it.
-Other files outside a package (docs) are ignored. Otherwise prints `-p <name>` for each package that changed plus every
-workspace package that depends on one of them, directly or not (normal, dev and build dependencies). Prints nothing
-when no package changed.
+config, the CI files, or scripts/legacy.rev, the C# app the tests compare with). Other files outside a package (docs)
+are ignored. Otherwise prints `-p <name>` for each package that changed plus every workspace package that depends on
+one of them, directly or not (normal, dev and build dependencies). Prints nothing when no package changed.
 """
 
 import json
@@ -18,7 +16,15 @@ from pathlib import Path
 
 
 # Changes here can affect every package.
-GLOBAL_FILES = {"Cargo.toml", "Cargo.lock", "rust-toolchain", "rust-toolchain.toml", ".github/workflows/rust.yml"}
+GLOBAL_FILES = {
+    "Cargo.toml",
+    "Cargo.lock",
+    "rust-toolchain",
+    "rust-toolchain.toml",
+    ".github/workflows/rust.yml",
+    "scripts/legacy.rev",
+    "scripts/fetch-legacy.sh",
+}
 GLOBAL_DIRS = (".cargo/", ".github/scripts/")
 
 
@@ -36,21 +42,12 @@ def main() -> int:
     packages = [p for p in meta["packages"] if p["id"] in members]
     # `as_posix`: git names files with `/`, also on Windows.
     dirs = {Path(p["manifest_path"]).parent.resolve().relative_to(root.resolve()).as_posix(): p["name"] for p in packages}
-    sources: dict[str, str] = {}
-
-    def source_of(d: str) -> str:
-        if d not in sources:
-            sources[d] = "\n".join(f.read_text(encoding="utf-8", errors="replace") for f in (root / d).rglob("*.rs"))
-        return sources[d]
 
     touched: set[str] = set()
     for path in changed:
         if path in GLOBAL_FILES or path.startswith(GLOBAL_DIRS):
             print("--workspace")
             return 0
-        if path.startswith("legacy/"):
-            touched.update(name for d, name in dirs.items() if path in source_of(d))
-            continue
         owner = next((name for d, name in dirs.items() if path.startswith(d + "/")), None)
         if owner is not None:
             touched.add(owner)

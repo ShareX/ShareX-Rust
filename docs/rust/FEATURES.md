@@ -125,7 +125,7 @@ been compared with the reference yet (see [PLATFORMS.md](PLATFORMS.md)).
 Broken into tasks of about a week or less (the sections below replace one row per area). Each task has an **ID** to use in
 issues and branches, a **size**, and what it **needs** first. Sizes are estimates for one developer, not measurements:
 **S** up to 1 day, **M** 2 to 4 days, **L** 1 to 2 weeks, **XL** more than 2 weeks (split it before starting). "Legacy" is
-the folder or file under `legacy/` to read first.
+the folder or file under `legacy/` to read first (`scripts/fetch-legacy.sh` fetches it; the repository does not track it).
 
 ### Main window
 

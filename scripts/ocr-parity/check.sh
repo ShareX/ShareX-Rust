@@ -8,6 +8,8 @@
 # the same regions, boxes to 0.1 px and text).
 set -e
 ROOT="$(cd "$(dirname "$0")/../.." && pwd)"
+# The C# app is not tracked; put it at legacy/ (scripts/legacy.rev) if it is not there yet.
+bash "$ROOT/scripts/fetch-legacy.sh"
 R="$ROOT/target/ocr-ref"
 MODELS="$ROOT/crates/sharex-ocr/models"
 mkdir -p "$R"

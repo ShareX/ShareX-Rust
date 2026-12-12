@@ -1,12 +1,20 @@
 #!/usr/bin/env bash
 # Detect changes to the legacy/ reference files we already matched. See docs/rust/LEGACY-DRIFT.md.
+# The reference is legacy/ at the commit in scripts/legacy.rev (the repository no longer tracks legacy/).
 # Fingerprint of an area at <rev>: LC_ALL=C sort of `git ls-tree -r <rev> -- <paths>` piped to `git hash-object --stdin`.
-# Local git only: no network, no cargo.
+# Local git only, no cargo; it fetches the scripts/legacy.rev commit from origin when the clone lacks it.
 set -u
 cd "$(git rev-parse --show-toplevel)" || exit 2
 JSON=docs/rust/legacy-fingerprints.json
 FEATURES=docs/rust/FEATURES.md
 US=$'\x1f'
+REF=$(tr -d '[:space:]' < scripts/legacy.rev)
+# The pinned commit, fetched when the clone lacks it (shallow only when the clone already is).
+need_ref() {
+  git cat-file -e "$REF^{commit}" 2>/dev/null && return 0
+  local depth=(); [ "$(git rev-parse --is-shallow-repository)" = true ] && depth=(--depth=1)
+  git fetch --quiet --no-tags "${depth[@]}" origin "$REF" || { echo "legacy-drift: cannot fetch $REF" >&2; exit 2; }
+}
 
 if command -v python3 >/dev/null; then ENGINE=py
 elif command -v jq >/dev/null; then ENGINE=jq
@@ -65,21 +73,22 @@ feature_warn() {
 cmd_list() { rows | while IFS=$'\t' read -r id name hash date paths; do echo "$id  $date  ${hash:0:10}  $name  [${paths//$US/, }]"; done; }
 
 cmd_check() {
+  need_ref
   local fail=0 drift=0
   while IFS=$'\t' read -r id name hash date paths; do
     feature_warn "$id"
-    local cur; cur=$(digest HEAD "$paths") || { echo "$id  DRIFT  legacy paths no longer exist at HEAD ($name)"; drift=1; continue; }
+    local cur; cur=$(digest "$REF" "$paths") || { echo "$id  DRIFT  legacy paths no longer exist at ${REF:0:9} ($name)"; drift=1; continue; }
     if [ "$cur" = "$hash" ]; then echo "$id  OK  $name"; continue; fi
     local IFS=$US; local -a p; read -r -a p <<<"$paths"; IFS=$' \t\n'
     local c found=""
     while read -r c; do
       [ "$(digest "$c" "$paths")" = "$hash" ] && { found=$c; break; }
-    done < <(git log --format=%H -- "${p[@]}")
+    done < <(git log --format=%H "$REF" -- "${p[@]}")
     drift=1
     if [ -z "$found" ]; then echo "$id  DRIFT  hash unknown (recorded $date; no commit of these paths matches it) ($name)"; continue; fi
-    local files n; files=$(git diff --name-only "$found" HEAD -- "${p[@]}"); n=$(printf '%s\n' "$files" | grep -c .)
+    local files n; files=$(git diff --name-only "$found" "$REF" -- "${p[@]}"); n=$(printf '%s\n' "$files" | grep -c .)
     echo "$id  DRIFT  $n changed legacy file(s) since ${found:0:9} ($name): $(printf '%s\n' "$files" | head -3 | paste -sd' ')$([ "$n" -gt 3 ] && echo ' ...')"
-    git diff --stat "$found" HEAD -- "${p[@]}" | tail -1 | sed 's/^/        /'
+    git diff --stat "$found" "$REF" -- "${p[@]}" | tail -1 | sed 's/^/        /'
   done < <(rows)
   [ "${1:-}" = "--fail" ] && [ $drift = 1 ] && fail=1
   return $fail
@@ -92,7 +101,8 @@ cmd_record() {
   row=$(rows | awk -F'\t' -v i="$id" '$1==i') || true
   [ -n "$row" ] || { echo "unknown area $id (use add)" >&2; exit 2; }
   IFS=$'\t' read -r _ _ _ _ paths <<<"$row"
-  local h; h=$(digest HEAD "$paths") || { echo "no legacy files at HEAD for $id" >&2; exit 2; }
+  need_ref
+  local h; h=$(digest "$REF" "$paths") || { echo "no legacy files at ${REF:0:9} for $id" >&2; exit 2; }
   set_area "$id" "" "$h" "$(today)" ""
   echo "$id recorded ${h:0:10} $(today)"
 }
@@ -102,8 +112,9 @@ cmd_add() {
   [ $# -gt 0 ] || { echo "need at least one legacy path" >&2; exit 2; }
   rows | awk -F'\t' -v i="$id" '$1==i{f=1} END{exit !f}' && { echo "area $id exists (use record)" >&2; exit 2; }
   feature_warn "$id"
+  need_ref
   local IFS=$US; local paths="$*"; IFS=$' \t\n'
-  local h; h=$(digest HEAD "$paths") || { echo "no tracked files under the given paths at HEAD" >&2; exit 2; }
+  local h; h=$(digest "$REF" "$paths") || { echo "no files under the given paths at ${REF:0:9}" >&2; exit 2; }
   set_area "$id" "$name" "$h" "$(today)" "$paths"
   echo "$id added ${h:0:10} $(today)"
 }

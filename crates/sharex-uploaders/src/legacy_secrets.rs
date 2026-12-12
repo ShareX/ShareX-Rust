@@ -2042,8 +2042,11 @@ mod tests {
     #[test]
     fn the_table_holds_every_member_csharp_saves_encrypted() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../legacy/ShareX.UploadersLib");
-        if !root.is_dir() {
-            // The crate without the C# sources beside it.
+        if !root.join("UploadersConfig.cs").is_file() {
+            // The C# sources are not tracked; `scripts/fetch-legacy.sh` puts them beside the workspace, and CI, which
+            // fetches them, sets `SHAREX_REQUIRE_LEGACY` so the test cannot skip there.
+            assert!(std::env::var_os("SHAREX_REQUIRE_LEGACY").is_none(), "{}: run scripts/fetch-legacy.sh", root.display());
+            eprintln!("SKIPPED: no legacy/ShareX.UploadersLib (run scripts/fetch-legacy.sh)");
             return;
         }
         let mut csharp = Vec::new();
