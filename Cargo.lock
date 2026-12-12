@@ -25,7 +25,7 @@ dependencies = [
 [[package]]
 name = "accesskit_atspi_common"
 version = "0.19.1+sharex.1"
-source = "git+https://github.com/ShareX/gpui-fast?rev=fc72cf9861fd0112d73d33a94ebeac0271311e0c#fc72cf9861fd0112d73d33a94ebeac0271311e0c"
+source = "git+https://github.com/ShareX/gpui-fast?rev=8be845f8e9cf263f82422da218bf765f8c094cb2#8be845f8e9cf263f82422da218bf765f8c094cb2"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_consumer 0.38.0",
@@ -3231,8 +3231,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-fast"
-version = "0.1.22+sharex.1"
-source = "git+https://github.com/ShareX/gpui-fast?rev=fc72cf9861fd0112d73d33a94ebeac0271311e0c#fc72cf9861fd0112d73d33a94ebeac0271311e0c"
+version = "0.1.22+sharex.2"
+source = "git+https://github.com/ShareX/gpui-fast?rev=8be845f8e9cf263f82422da218bf765f8c094cb2#8be845f8e9cf263f82422da218bf765f8c094cb2"
 dependencies = [
  "accesskit 0.24.1",
  "anyhow",
@@ -3360,7 +3360,7 @@ dependencies = [
 [[package]]
 name = "gpui-fast-linux"
 version = "0.1.22+sharex.8"
-source = "git+https://github.com/ShareX/gpui-fast?rev=fc72cf9861fd0112d73d33a94ebeac0271311e0c#fc72cf9861fd0112d73d33a94ebeac0271311e0c"
+source = "git+https://github.com/ShareX/gpui-fast?rev=8be845f8e9cf263f82422da218bf765f8c094cb2#8be845f8e9cf263f82422da218bf765f8c094cb2"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_unix 0.22.1",
@@ -3547,8 +3547,8 @@ dependencies = [
 
 [[package]]
 name = "gpui-fast-windows"
-version = "0.1.22+sharex.1"
-source = "git+https://github.com/ShareX/gpui-fast?rev=fc72cf9861fd0112d73d33a94ebeac0271311e0c#fc72cf9861fd0112d73d33a94ebeac0271311e0c"
+version = "0.1.22+sharex.2"
+source = "git+https://github.com/ShareX/gpui-fast?rev=8be845f8e9cf263f82422da218bf765f8c094cb2#8be845f8e9cf263f82422da218bf765f8c094cb2"
 dependencies = [
  "accesskit 0.24.1",
  "accesskit_windows 0.34.0",
