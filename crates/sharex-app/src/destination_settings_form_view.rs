@@ -4,20 +4,25 @@
 //! what an edit writes ([`crate::destination_form`]); this file only holds the controls.
 
 use crate::destination_form::{
-    FieldKind, FormField, RawInput, apply_form, form_fields, raw_input_of, secret_edited,
+    FieldKind, FormField, RawInput, apply_form, form_fields, form_fields_for_uploader,
+    raw_input_of, secret_edited,
 };
 use crate::destination_ftp_view as ftp;
 use crate::destination_s3_view as s3;
 use gpui::component::input::{InputEvent, InputState, Textarea, TextareaState};
 use gpui::{
-    App, AppContext, Context, Entity, FontWeight, ParentElement, SharedString, Styled,
-    Subscription, Window, div, px,
+    App, AppContext, Context, Entity, FontWeight, ParentElement, SharedString,
+    StatefulInteractiveElement, Styled, Subscription, Window, div, px,
 };
 use serde_json::Value;
 use sharex_theme::Palette;
+use sharex_ui::combo::{self, ComboKeys};
 use sharex_ui::fields::{by_value, input, text_box_for};
-use sharex_ui::form::check_box;
+use sharex_ui::form::{check_box, combo_box, combo_list};
 use sharex_ui::hsla;
+use std::rc::Rc;
+
+type ChoiceSelectCallback = Rc<dyn Fn(usize, &mut Window, &mut App)>;
 
 /// The control behind one row.
 pub(crate) enum RowControl {
@@ -27,6 +32,8 @@ pub(crate) enum RowControl {
     Lines(Entity<TextareaState>),
     /// A check box and its current state.
     Check(bool),
+    /// An enum combo box: `Some(idx)` when matching a known variant, `None` when holding an unknown raw string.
+    Choice(Option<usize>),
 }
 
 /// The form for one instance's settings: the settings value it was built from, the fields and one control each.
@@ -83,15 +90,23 @@ impl SettingsForm {
                 order = keys;
             }
         }
-        let (fields, unsupported) = form_fields(&base, &order);
+        let (fields, unsupported) = if s3_seeded.is_some() || ftp_page.is_some() {
+            form_fields(&base, &order)
+        } else {
+            form_fields_for_uploader(&base, uploader)
+        };
         let controls: Vec<RowControl> = fields
             .iter()
-            .map(|field| match raw_input_of(field) {
-                RawInput::Bool(on) => RowControl::Check(on),
-                RawInput::Lines(text) => RowControl::Lines(
+            .map(|field| match (field.kind, raw_input_of(field)) {
+                (FieldKind::Choice(choices), RawInput::Text(text)) => {
+                    let idx = choices.values.iter().position(|(v, _)| *v == text);
+                    RowControl::Choice(idx)
+                }
+                (_, RawInput::Bool(on)) => RowControl::Check(on),
+                (_, RawInput::Lines(text)) => RowControl::Lines(
                     cx.new(|cx| sharex_ui::scroll_bar::text_area(TextareaState::new(window, cx).default_value(text))),
                 ),
-                RawInput::Text(text) => {
+                (_, RawInput::Text(text)) => {
                     let masked = field.kind == FieldKind::Secret;
                     RowControl::Text(cx.new(|cx| {
                         InputState::new(window, cx)
@@ -166,12 +181,22 @@ impl SettingsForm {
     /// What the controls hold now, parallel to the fields.
     pub(crate) fn raw_inputs(&self, cx: &App) -> Vec<RawInput> {
         let mut raw: Vec<RawInput> = self
-            .controls
+            .fields
             .iter()
-            .map(|c| match c {
+            .zip(&self.controls)
+            .map(|(field, c)| match c {
                 RowControl::Text(s) => RawInput::Text(s.read(cx).value().to_string()),
                 RowControl::Lines(s) => RawInput::Lines(s.read(cx).value().to_string()),
                 RowControl::Check(on) => RawInput::Bool(*on),
+                RowControl::Choice(sel) => {
+                    if let (FieldKind::Choice(choices), Some(i)) = (field.kind, *sel)
+                        && let Some((val, _)) = choices.values.get(i)
+                    {
+                        RawInput::Text((*val).to_string())
+                    } else {
+                        raw_input_of(field)
+                    }
+                }
             })
             .collect();
         if self.s3_seeded.is_some() {
@@ -218,14 +243,25 @@ impl SettingsForm {
         }
     }
 
+    pub(crate) fn set_choice(&mut self, index: usize, choice_idx: usize) {
+        if let Some(RowControl::Choice(state)) = self.controls.get_mut(index) {
+            *state = Some(choice_idx);
+        }
+    }
+
     /// The card body: one row per field (label column 190px like the settings pages, control beside it),
     /// then a note naming the members only the JSON view can edit.
+    #[allow(clippy::too_many_arguments)]
     pub(crate) fn render<V: 'static>(
         &self,
         p: &Palette,
         id_prefix: &str,
+        open_choice: Option<usize>,
+        window: &mut Window,
         cx: &mut Context<V>,
         on_check: fn(&mut V, usize, bool, &mut Context<V>),
+        set_open: fn(&mut V, usize, bool, &mut Context<V>),
+        on_choice: fn(&mut V, usize, usize, &mut Context<V>),
     ) -> gpui::Div {
         let mut body = div().flex().flex_col().gap(px(6.0));
         if self.fields.is_empty() {
@@ -275,6 +311,54 @@ impl SettingsForm {
                                 .child(sharex_ui::text_area::wrap_room(state, sharex_ui::text_menu::textarea(Textarea::new(state).appearance(false).aria_label(field.label.clone()), state), cx)),
                         ),
                 ),
+                RowControl::Choice(selected) => {
+                    let items: Vec<SharedString> = match field.kind {
+                        FieldKind::Choice(choices) => choices.labels().into_iter().map(SharedString::from).collect(),
+                        _ => Vec::new(),
+                    };
+                    let is_open = open_choice == Some(index);
+                    let id = format!("{id_prefix}-choice-{index}");
+                    let select: ChoiceSelectCallback = {
+                        let view = cx.entity().downgrade();
+                        Rc::new(move |choice_idx, _, cx| {
+                            let _ = view.update(cx, |this, cx| on_choice(this, index, choice_idx, cx));
+                        })
+                    };
+                    let open_cb = by_value(cx, move |this: &mut V, open: bool, _, cx| {
+                        set_open(this, index, open, cx)
+                    });
+                    let keys = ComboKeys::new(is_open, items.clone(), *selected, open_cb, {
+                        let select = select.clone();
+                        move |i, w, cx| select(i, w, cx)
+                    });
+                    let text = selected
+                        .and_then(|i| items.get(i).cloned())
+                        .unwrap_or_else(|| {
+                            SharedString::from(field.value.as_str().unwrap_or_default().to_string())
+                        });
+                    let trigger = sharex_ui::a11y::name(
+                        combo_box(SharedString::from(id.clone()), text, 0.0, true, is_open, p),
+                        field.label.clone(),
+                    )
+                    .w_full()
+                    .on_click(cx.listener(move |this, _, _, cx| set_open(this, index, !is_open, cx)));
+                    let (trigger, list_keys) =
+                        combo::attach(SharedString::from(id.clone()), trigger, keys, p, window, cx);
+                    let mut control_div = div().relative().flex_1().min_w_0().child(trigger);
+                    if is_open {
+                        let list = combo_list(
+                            SharedString::from(format!("{id}-list")),
+                            items,
+                            selected.unwrap_or(usize::MAX),
+                            250.0,
+                            list_keys,
+                            p,
+                            move |i, w, cx| select(i, w, cx),
+                        );
+                        control_div = combo::with_drop_down(control_div, list, 3);
+                    }
+                    labeled(&field.label, p, control_div)
+                }
             };
             body = body.child(row);
         }

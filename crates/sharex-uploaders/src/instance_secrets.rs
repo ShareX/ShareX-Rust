@@ -49,6 +49,7 @@ pub const SECRET_KEYS: &[&str] = &[
     "PolrAPIKey",
     "ZeroWidthShortenerToken",
     "Client_Secret",
+    "ConsumerSecret",
     "AuthToken",
     "UserToken",
 ];
@@ -127,7 +128,7 @@ fn oauth1_slot<'a>(cfg: &'a mut UploadersConfig, key: &str) -> Option<&'a mut Op
     })
 }
 
-fn oauth1_ref<'a>(cfg: &'a UploadersConfig, key: &str) -> Option<&'a Option<OAuthInfo>> {
+pub(crate) fn oauth1_ref<'a>(cfg: &'a UploadersConfig, key: &str) -> Option<&'a Option<OAuthInfo>> {
     Some(match key {
         "FlickrOAuthInfo" => &cfg.flickr_oauth_info,
         "PhotobucketOAuthInfo" => &cfg.photobucket_oauth_info,
@@ -491,7 +492,13 @@ fn apply_oauth_slot(cfg: &mut UploadersConfig, base: &UploadersConfig, key: &str
                 *target = v;
             }
         };
-        set("consumer_secret", &mut info.consumer_secret, base_info.map(|b| &b.consumer_secret));
+        if let Some(v) = get("ConsumerSecret")
+            .filter(|s| !s.is_empty())
+            .or_else(|| get("consumer_secret"))
+            .or_else(|| base_info.map(|b| b.consumer_secret.clone()).filter(|s| !s.is_empty()))
+        {
+            info.consumer_secret = v;
+        }
         set("consumer_private_key", &mut info.consumer_private_key, base_info.map(|b| &b.consumer_private_key));
         set("auth_secret", &mut info.auth_secret, base_info.map(|b| &b.auth_secret));
         set("auth_verifier", &mut info.auth_verifier, base_info.map(|b| &b.auth_verifier));

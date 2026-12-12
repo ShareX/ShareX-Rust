@@ -94,6 +94,36 @@ enum OpenCombo {
     FtpProtocol,
     FtpBrowserProtocol,
     FtpEncryption,
+    FormChoice(usize),
+}
+
+#[derive(Clone)]
+enum PendingSignIn {
+    OAuth2(Box<instance_oauth::PendingCode>),
+    OAuth1(Box<instance_oauth::PendingOAuth1>),
+}
+
+impl PendingSignIn {
+    fn url(&self) -> &str {
+        match self {
+            Self::OAuth2(p) => &p.url,
+            Self::OAuth1(p) => &p.url,
+        }
+    }
+}
+
+enum CompletedSignIn {
+    OAuth2(SignedIn),
+    OAuth1(instance_oauth::SignedInOAuth1),
+}
+
+impl CompletedSignIn {
+    fn who(&self) -> &str {
+        match self {
+            Self::OAuth2(s) => &s.who,
+            Self::OAuth1(s) => &s.who,
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -137,7 +167,7 @@ pub struct DestinationSettingsWindow {
     sign_in: Option<(String, Arc<AtomicBool>)>,
     /// A pasted-code sign-in that opened the browser and waits for the user to paste the code: the instance and the
     /// pending sign-in. Nothing is stored until the code is accepted; Cancel or the wait limit drops it.
-    pending_code: Option<(String, instance_oauth::PendingCode)>,
+    pending_code: Option<(String, PendingSignIn)>,
     /// Counts pasted-code sign-ins started, so a timer only ever drops the sign-in it was started for.
     pending_nonce: u64,
     /// Set when the wait limit passed while a code was being checked: a failed check then drops the sign-in.
@@ -942,8 +972,8 @@ impl DestinationSettingsWindow {
         }
     }
 
-    /// Starts the browser sign-in of the selected OAuth 2.0 instance. The wait runs on the background executor, so a
-    /// closed browser tab never blocks the window: it ends on the timeout or on Cancel.
+    /// Starts the browser sign-in of the selected OAuth 2.0 or OAuth 1.0a instance. The wait runs on the background
+    /// executor, so a closed browser tab never blocks the window: it ends on the timeout or on Cancel.
     fn start_sign_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(id) = self.selected_instance_id.clone() else { return };
         if self.sign_in.is_some() {
@@ -951,6 +981,37 @@ impl DestinationSettingsWindow {
         }
         let table = AppState::get(cx).routes.snapshot();
         let Some(inst) = table.instance_by_id(&id).cloned() else { return };
+        if instance_oauth::is_oauth1_uploader(&inst.uploader) {
+            if inst.uploader == "Photobucket" {
+                return self.set_status(StatusKind::Error, sharex_uploaders::image_hosts::PHOTOBUCKET_UNAVAILABLE, cx);
+            }
+            let (secrets, legacy) = {
+                let state = AppState::get(cx);
+                (state.secrets.clone(), instance_oauth::legacy_oauth1_consumer_for(&inst.uploader, &state.uploaders))
+            };
+            let consumer = match instance_oauth::resolve_oauth1_consumer(secrets.as_ref(), &inst, legacy) {
+                Ok(consumer) => consumer,
+                Err(e) => return self.set_status(StatusKind::Error, e, cx),
+            };
+            self.pending_code = None;
+            let job = Job::default();
+            self.sign_in = Some((id.clone(), job.cancel.clone()));
+            self.set_status(StatusKind::Info, format!("Requesting authorization URL for '{}'...", inst.name), cx);
+            let uploader = inst.uploader.clone();
+            let inst_for_cb = inst.clone();
+            cx.spawn_in(window, async move |this, cx| {
+                let result = sharex_ui::large_stack::spawn_fallible("instance-oauth1-begin", move || {
+                    instance_oauth::begin_oauth1(&job, &uploader, consumer).map(|p| PendingSignIn::OAuth1(Box::new(p)))
+                })
+                .await;
+                let _ = this.update_in(cx, |this, window, cx| {
+                    this.sign_in = None;
+                    this.start_pasted_code(&inst_for_cb, result, window, cx);
+                });
+            })
+            .detach();
+            return;
+        }
         let (secrets, legacy) = {
             let state = AppState::get(cx);
             (state.secrets.clone(), instance_oauth::legacy_client_for(&inst.uploader, &state.uploaders))
@@ -961,7 +1022,7 @@ impl DestinationSettingsWindow {
         };
         let Some(config) = instance_oauth::oauth2_client_config_for(&inst.uploader) else { return };
         if instance_oauth::sign_in_method_for(&inst) == instance_oauth::SignInMethod::PastedCode {
-            let pending = instance_oauth::begin_pasted_code(&inst.uploader, client, &config);
+            let pending = instance_oauth::begin_pasted_code(&inst.uploader, client, &config).map(|p| PendingSignIn::OAuth2(Box::new(p)));
             return self.start_pasted_code(&inst, pending, window, cx);
         }
         self.pending_code = None;
@@ -972,6 +1033,7 @@ impl DestinationSettingsWindow {
         cx.spawn_in(window, async move |this, cx| {
             let result = sharex_ui::large_stack::spawn_fallible("instance-oauth-authorize", move || {
                 instance_oauth::authorize_instance(&job, &uploader, client, &config, sharex_core::shell::open_url, SIGN_IN_TIMEOUT)
+                    .map(CompletedSignIn::OAuth2)
             })
             .await;
             let _ = this.update_in(cx, |this, window, cx| this.finish_sign_in(id, result, window, cx));
@@ -979,15 +1041,15 @@ impl DestinationSettingsWindow {
         .detach();
     }
 
-    /// The pasted-code mechanism (Dropbox, Box, OneDrive, Gist and Imgur by default, see
-    /// `instance_oauth::default_sign_in_method`): opens the provider's page and waits for the user to paste the code it shows.
-    fn start_pasted_code(&mut self, inst: &DestinationInstance, pending: Result<instance_oauth::PendingCode, String>, window: &mut Window, cx: &mut Context<Self>) {
+    /// The pasted-code mechanism (Dropbox, Box, OneDrive, Gist, Imgur, and OAuth 1.0a Flickr): opens the provider's
+    /// page and waits for the user to paste the code/verifier it shows.
+    fn start_pasted_code(&mut self, inst: &DestinationInstance, pending: Result<PendingSignIn, String>, window: &mut Window, cx: &mut Context<Self>) {
         let id = inst.id.clone();
         let pending = match pending {
             Ok(p) => p,
             Err(e) => return self.set_status(StatusKind::Error, e, cx),
         };
-        sharex_core::shell::open_url(&pending.url);
+        sharex_core::shell::open_url(pending.url());
         self.pending_nonce += 1;
         self.pending_expired = false;
         let nonce = self.pending_nonce;
@@ -1028,7 +1090,11 @@ impl DestinationSettingsWindow {
         self.sign_in = Some((id.clone(), job.cancel.clone()));
         self.set_status(StatusKind::Info, "Checking the code with the provider...", cx);
         cx.spawn_in(window, async move |this, cx| {
-            let result = sharex_ui::large_stack::spawn_fallible("instance-oauth-code", move || instance_oauth::complete_pasted_code(&job, &pending, &text)).await;
+            let result = sharex_ui::large_stack::spawn_fallible("instance-oauth-code", move || match pending {
+                PendingSignIn::OAuth2(p) => instance_oauth::complete_pasted_code(&job, &p, &text).map(CompletedSignIn::OAuth2),
+                PendingSignIn::OAuth1(p) => instance_oauth::complete_oauth1(&job, &p, &text).map(CompletedSignIn::OAuth1),
+            })
+            .await;
             let _ = this.update_in(cx, |this, window, cx| {
                 let failed = result.is_err();
                 if !failed {
@@ -1059,7 +1125,7 @@ impl DestinationSettingsWindow {
     }
 
     /// Stores a finished sign-in in the instance as it is now (an edit made while the browser was open is kept).
-    fn finish_sign_in(&mut self, id: String, result: Result<SignedIn, String>, window: &mut Window, cx: &mut Context<Self>) {
+    fn finish_sign_in(&mut self, id: String, result: Result<CompletedSignIn, String>, window: &mut Window, cx: &mut Context<Self>) {
         self.sign_in = None;
         let signed = match result {
             Ok(signed) => signed,
@@ -1074,7 +1140,10 @@ impl DestinationSettingsWindow {
                 let Some(inst) = table.instances.iter_mut().find(|i| i.id == id) else {
                     return Err("The instance was removed while signing in. Nothing was stored.".to_string());
                 };
-                instance_oauth::commit_sign_in(secrets.as_ref(), inst, &signed)?;
+                match &signed {
+                    CompletedSignIn::OAuth2(s) => instance_oauth::commit_sign_in(secrets.as_ref(), inst, s)?,
+                    CompletedSignIn::OAuth1(s) => instance_oauth::commit_oauth1_sign_in(secrets.as_ref(), inst, s)?,
+                }
                 Ok::<String, String>(inst.name.clone())
             },
             // The table could not be written: put the secret entry back too, so memory, file and keyring agree.
@@ -1097,7 +1166,7 @@ impl DestinationSettingsWindow {
                         self.select_instance(Some(id), window, cx);
                     }
                 }
-                let who = if signed.who.is_empty() { String::new() } else { format!(" as {}", signed.who) };
+                let who = if signed.who().is_empty() { String::new() } else { format!(" as {}", signed.who()) };
                 self.set_status(StatusKind::Success, format!("Signed in '{name}'{who}.{note}"), cx);
             }
             Err(e) => self.set_status(StatusKind::Error, e, cx),
@@ -1160,6 +1229,8 @@ impl DestinationSettingsWindow {
         } else {
             "Not signed in"
         };
+        let photobucket_off = inst.uploader == "Photobucket";
+        let can_sign_in = !busy && !photobucket_off;
         let row = div()
             .flex()
             .items_center()
@@ -1168,9 +1239,9 @@ impl DestinationSettingsWindow {
             .child(badge(state, signed_in && !running_here && !waiting_code, p))
             .child(div().flex_1())
             .child(
-                sharex_ui::a11y::name(compact_btn("sign-in-inst", !signed_in, !busy, p), if signed_in { "Sign in again" } else { "Sign in" })
+                sharex_ui::a11y::name(compact_btn("sign-in-inst", !signed_in && !photobucket_off, can_sign_in, p), if signed_in { "Sign in again" } else { "Sign in" })
                     .child(if signed_in { "Sign in again" } else { "Sign in" })
-                    .when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.start_sign_in(w, cx)))),
+                    .when(can_sign_in, |d| d.on_click(cx.listener(|this, _, w, cx| this.start_sign_in(w, cx)))),
             )
             .when(running_here && !waiting_code, |d| {
                 d.child(sharex_ui::a11y::name(compact_btn("cancel-sign-in", false, true, p), "Cancel").child("Cancel").on_click(cx.listener(|this, _, _, cx| this.cancel_sign_in(cx))))
@@ -1183,6 +1254,12 @@ impl DestinationSettingsWindow {
                     .child("Sign out")
                     .when(signed_in && !busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.sign_out_selected(w, cx)))),
             );
+        let unavailable_note = photobucket_off.then(|| {
+            div()
+                .text_size(px(12.0))
+                .text_color(hsla(p.text_secondary))
+                .child(sharex_uploaders::image_hosts::PHOTOBUCKET_UNAVAILABLE)
+        });
         // The code box of a pasted-code sign-in: one line, never shown back after it is accepted.
         let code_row = waiting_code.then(|| {
             div()
@@ -1197,7 +1274,7 @@ impl DestinationSettingsWindow {
                         .when(!busy, |d| d.on_click(cx.listener(|this, _, w, cx| this.submit_code(w, cx)))),
                 )
         });
-        div().flex().flex_col().gap(px(6.0)).child(row).children(code_row)
+        div().flex().flex_col().gap(px(6.0)).child(row).children(unavailable_note).children(code_row)
     }
 
     fn remove_selected_instance(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -2170,12 +2247,41 @@ impl DestinationSettingsWindow {
                             window,
                             cx,
                         ),
-                        Some(form) => form.render(&p, "inst-field", cx, |this: &mut Self, index, on, cx| {
-                            if let Some(form) = this.form.as_mut() {
-                                form.set_check(index, on);
-                            }
-                            cx.notify();
-                        }),
+                        Some(form) => {
+                            let open_choice = match self.open_combo {
+                                Some(OpenCombo::FormChoice(idx)) => Some(idx),
+                                _ => None,
+                            };
+                            form.render(
+                                &p,
+                                "inst-field",
+                                open_choice,
+                                window,
+                                cx,
+                                |this: &mut Self, index, on, cx| {
+                                    if let Some(form) = this.form.as_mut() {
+                                        form.set_check(index, on);
+                                    }
+                                    cx.notify();
+                                },
+                                |this: &mut Self, index, open, cx| {
+                                    let combo = OpenCombo::FormChoice(index);
+                                    if open {
+                                        this.open_combo = Some(combo);
+                                    } else if this.open_combo.as_ref() == Some(&combo) {
+                                        this.open_combo = None;
+                                    }
+                                    cx.notify();
+                                },
+                                |this: &mut Self, index, choice_idx, cx| {
+                                    if let Some(form) = this.form.as_mut() {
+                                        form.set_choice(index, choice_idx);
+                                    }
+                                    this.open_combo = None;
+                                    cx.notify();
+                                },
+                            )
+                        }
                         None => div(),
                     };
                     // The rows scroll inside the card; the action bar below stays on screen.

@@ -9,6 +9,8 @@
 //! (objects, mixed arrays) are returned to the caller for its raw JSON editor, the way nested values go
 //! into cards and list editors there.
 
+pub use crate::destination_pages::Choices;
+use crate::destination_pages::{self, Kind, Member};
 use std::collections::HashSet;
 
 /// Formats a settings member's name for display (`FormatLabel`): underscores become spaces, an acronym is
@@ -57,7 +59,8 @@ pub fn is_authentication_key(name: &str) -> bool {
 }
 
 /// The editor a field renders (`CreateEditor`): bool is a check box, string a text box (a password box when
-/// [`is_secret_key`]), a whole number or other number a number box, and a string list a list editor.
+/// [`is_secret_key`]), a whole number or other number a number box, an enum choice a combo box, and a string list a
+/// list editor.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FieldKind {
     /// A plain string member, shown as a text box.
@@ -70,6 +73,8 @@ pub enum FieldKind {
     Integer,
     /// A member holding a fractional number, shown as a number box that stores a float.
     Number,
+    /// An enum member from the uploader's schema, shown as a combo box.
+    Choice(&'static Choices),
     /// An array of strings, shown as a list editor.
     StringList,
 }
@@ -174,6 +179,148 @@ pub fn form_fields(settings: &serde_json::Value, order: &[&str]) -> (Vec<FormFie
     (fields, unsupported)
 }
 
+fn member_field_kind(member: &Member, value: &serde_json::Value) -> Option<FieldKind> {
+    match member.kind {
+        Kind::Choice(choices) => match value {
+            serde_json::Value::String(_) | serde_json::Value::Null => Some(FieldKind::Choice(choices)),
+            _ => field_kind(member.name, value),
+        },
+        _ => match field_kind(member.name, value) {
+            Some(FieldKind::Text) if destination_pages::is_secret(member) => Some(FieldKind::Secret),
+            other => other,
+        },
+    }
+}
+
+/// Schema-aware form builder for an instance of `uploader`: orders fields after the C# Destination settings page,
+/// assigns [`FieldKind::Choice`] to enum members, expands nested settings structs (such as `CheveretoUploader` and
+/// `GoogleDriveSelectedDrive`) into dotted-key fields, and preserves any extra JSON keys at the end.
+pub fn form_fields_for_uploader(settings: &serde_json::Value, uploader: &str) -> (Vec<FormField>, Vec<String>) {
+    let Some(obj) = settings.as_object() else {
+        return (Vec::new(), Vec::new());
+    };
+    let (prefixes, schema) = destination_pages::uploader_form_schema(uploader);
+    if schema.is_empty() {
+        return form_fields(settings, &[]);
+    }
+
+    let mut visited: HashSet<&str> = HashSet::new();
+    let mut fields = Vec::new();
+    let mut unsupported = Vec::new();
+
+    for member in schema {
+        if !visited.insert(member.name) {
+            continue;
+        }
+        if destination_pages::is_authentication(member) || is_authentication_key(member.name) {
+            continue;
+        }
+        let Some(value) = obj.get(member.name) else {
+            continue;
+        };
+        if is_struct_member(member.name, value) {
+            continue;
+        }
+        match (member.kind, value) {
+            (Kind::Object(children), serde_json::Value::Object(child_obj)) if !children.is_empty() => {
+                let mut child_visited: HashSet<&str> = HashSet::new();
+                for child in children {
+                    if !child_visited.insert(child.name) {
+                        continue;
+                    }
+                    if destination_pages::is_authentication(child) || is_authentication_key(child.name) {
+                        continue;
+                    }
+                    let Some(child_val) = child_obj.get(child.name) else {
+                        continue;
+                    };
+                    let dotted = format!("{}.{}", member.name, child.name);
+                    match member_field_kind(child, child_val) {
+                        Some(kind) => fields.push(FormField {
+                            key: dotted,
+                            label: format_label(child.name),
+                            kind,
+                            value: if child_val.is_null() {
+                                serde_json::Value::String(String::new())
+                            } else {
+                                child_val.clone()
+                            },
+                            description: child.description.map(str::to_string),
+                        }),
+                        None => unsupported.push(dotted),
+                    }
+                }
+                for (ck, cv) in child_obj {
+                    if !child_visited.insert(ck.as_str()) || is_authentication_key(ck) {
+                        continue;
+                    }
+                    let dotted = format!("{}.{ck}", member.name);
+                    match field_kind(ck, cv) {
+                        Some(kind) => fields.push(FormField {
+                            key: dotted,
+                            label: format_label(ck),
+                            kind,
+                            value: if cv.is_null() {
+                                serde_json::Value::String(String::new())
+                            } else {
+                                cv.clone()
+                            },
+                            description: None,
+                        }),
+                        None => unsupported.push(dotted),
+                    }
+                }
+            }
+            _ => match member_field_kind(member, value) {
+                Some(kind) => {
+                    let label = if prefixes.is_empty() {
+                        format_label(member.name)
+                    } else {
+                        destination_pages::top_level_label(member.name, prefixes)
+                    };
+                    fields.push(FormField {
+                        key: member.name.to_string(),
+                        label,
+                        kind,
+                        value: if value.is_null() {
+                            serde_json::Value::String(String::new())
+                        } else {
+                            value.clone()
+                        },
+                        description: member.description.map(str::to_string),
+                    });
+                }
+                None => unsupported.push(member.name.to_string()),
+            },
+        }
+    }
+
+    // Append any remaining keys present in settings that were not covered by the uploader schema.
+    for (key, value) in obj {
+        if !visited.insert(key.as_str()) {
+            continue;
+        }
+        if is_authentication_key(key) || is_struct_member(key, value) {
+            continue;
+        }
+        match field_kind(key, value) {
+            Some(kind) => fields.push(FormField {
+                key: key.to_string(),
+                label: format_label(key),
+                kind,
+                value: if value.is_null() {
+                    serde_json::Value::String(String::new())
+                } else {
+                    value.clone()
+                },
+                description: None,
+            }),
+            None => unsupported.push(key.to_string()),
+        }
+    }
+    (fields, unsupported)
+}
+
 /// One field's edited value, as the form sends it back: typed text (or a password box's), a check box state,
 /// a number box value, or a list editor's items.
 #[derive(Clone, Debug, PartialEq)]
@@ -204,19 +351,35 @@ pub fn set_field(
     key: &str,
     input: FieldInput,
 ) -> Result<(), String> {
-    let Some(obj) = settings.as_object_mut() else {
+    if !settings.is_object() {
         return Err(format!("cannot set field {key}: settings is not an object"));
+    }
+    let mut segments = key.split('.').peekable();
+    let mut cur = settings;
+    let mut leaf_key = key;
+    while let Some(seg) = segments.next() {
+        if segments.peek().is_none() {
+            leaf_key = seg;
+            break;
+        }
+        let Some(next) = cur.as_object_mut().and_then(|m| m.get_mut(seg)) else {
+            return Err(format!("unknown field {key}"));
+        };
+        cur = next;
+    }
+    let Some(obj) = cur.as_object_mut() else {
+        return Err(format!("unknown field {key}"));
     };
-    let Some(current) = obj.get(key) else {
+    let Some(current) = obj.get(leaf_key) else {
         return Err(format!("unknown field {key}"));
     };
 
     let value = match input {
-        FieldInput::Text(text) => match field_kind(key, current) {
+        FieldInput::Text(text) => match field_kind(leaf_key, current) {
             Some(FieldKind::Text | FieldKind::Secret) => serde_json::Value::String(text),
             _ => return Err(format!("type mismatch for field {key}: expected text")),
         },
-        FieldInput::Bool(on) => match field_kind(key, current) {
+        FieldInput::Bool(on) => match field_kind(leaf_key, current) {
             Some(FieldKind::Bool) => serde_json::Value::Bool(on),
             _ => {
                 return Err(format!(
@@ -224,7 +387,7 @@ pub fn set_field(
                 ));
             }
         },
-        FieldInput::Number(n) => match field_kind(key, current) {
+        FieldInput::Number(n) => match field_kind(leaf_key, current) {
             Some(FieldKind::Integer) => {
                 // Beyond 2^53 an f64 no longer holds every whole number, so such input is refused, never rounded.
                 if !n.is_finite() || n.fract() != 0.0 || n.abs() > 9_007_199_254_740_992.0 {
@@ -244,15 +407,15 @@ pub fn set_field(
             }
             _ => return Err(format!("type mismatch for field {key}: expected a number")),
         },
-        FieldInput::Int(n) => match field_kind(key, current) {
+        FieldInput::Int(n) => match field_kind(leaf_key, current) {
             Some(FieldKind::Integer) => serde_json::Value::Number(serde_json::Number::from(n)),
             _ => return Err(format!("type mismatch for field {key}: expected a number")),
         },
-        FieldInput::UInt(n) => match field_kind(key, current) {
+        FieldInput::UInt(n) => match field_kind(leaf_key, current) {
             Some(FieldKind::Integer) => serde_json::Value::Number(serde_json::Number::from(n)),
             _ => return Err(format!("type mismatch for field {key}: expected a number")),
         },
-        FieldInput::List(items) => match field_kind(key, current) {
+        FieldInput::List(items) => match field_kind(leaf_key, current) {
             Some(FieldKind::StringList) => {
                 serde_json::Value::Array(items.into_iter().map(serde_json::Value::String).collect())
             }
@@ -264,7 +427,7 @@ pub fn set_field(
         },
     };
 
-    obj.insert(key.to_string(), value);
+    obj.insert(leaf_key.to_string(), value);
     Ok(())
 }
 
@@ -329,7 +492,7 @@ pub fn collect_edits(
         }
         let input = match (field.kind, now) {
             (FieldKind::Bool, RawInput::Bool(on)) => FieldInput::Bool(*on),
-            (FieldKind::Text | FieldKind::Secret, RawInput::Text(text)) => {
+            (FieldKind::Text | FieldKind::Secret | FieldKind::Choice(_), RawInput::Text(text)) => {
                 FieldInput::Text(text.clone())
             }
             (FieldKind::Integer, RawInput::Text(text)) => {
@@ -1148,5 +1311,147 @@ mod tests {
         let base = sample();
         let (fields, _) = form_fields(&base, &[]);
         assert!(apply_form(&base, &fields, &[]).is_err());
+    }
+
+    #[test]
+    fn uploader_schema_assigns_choice_combos_and_round_trips_edits() {
+        let cfg = sharex_uploaders::UploadersConfig::default();
+        let base = sharex_uploaders::instances::snapshot_settings_from_config("Imgur", &cfg);
+        let (fields, unsupported) = form_fields_for_uploader(&base, "Imgur");
+        assert!(unsupported.is_empty(), "{unsupported:?}");
+        let acct = fields.iter().find(|f| f.key == "ImgurAccountType").expect("ImgurAccountType");
+        assert!(matches!(acct.kind, FieldKind::Choice(c) if c.type_name == "AccountType"));
+        assert_eq!(acct.label, "Account Type");
+        let thumb = fields.iter().find(|f| f.key == "ImgurThumbnailType").expect("ImgurThumbnailType");
+        assert!(matches!(thumb.kind, FieldKind::Choice(c) if c.type_name == "ImgurThumbnailType"));
+        assert!(!fields.iter().any(|f| f.key == "ImgurOAuth2Info"));
+
+        // Untouched form leaves settings identical.
+        let mut raw = raw_of_all(&fields);
+        assert_eq!(apply_form(&base, &fields, &raw).unwrap(), base);
+
+        // Selecting a new enum choice updates only that key.
+        let idx = fields.iter().position(|f| f.key == "ImgurAccountType").unwrap();
+        raw[idx] = RawInput::Text("User".into());
+        let updated = apply_form(&base, &fields, &raw).unwrap();
+        assert_eq!(updated["ImgurAccountType"], json!("User"));
+        assert_eq!(updated["ImgurThumbnailType"], base["ImgurThumbnailType"]);
+    }
+
+    #[test]
+    fn pastebin_and_privatebin_whole_struct_uploaders_expose_choices_and_secrets() {
+        let cfg = sharex_uploaders::UploadersConfig::default();
+        for (uploader, choice_key, secret_key) in [
+            ("Pastebin", "Exposure", "Password"),
+            ("PrivateBin", "Format", "PastePassword"),
+        ] {
+            let base = sharex_uploaders::instances::snapshot_settings_from_config(uploader, &cfg);
+            let (fields, unsupported) = form_fields_for_uploader(&base, uploader);
+            assert!(unsupported.is_empty(), "{uploader}: {unsupported:?}");
+            let choice = fields.iter().find(|f| f.key == choice_key).unwrap_or_else(|| panic!("{uploader}: missing {choice_key}"));
+            assert!(matches!(choice.kind, FieldKind::Choice(_)), "{uploader}.{choice_key}: {:?}", choice.kind);
+            let secret = fields.iter().find(|f| f.key == secret_key).unwrap_or_else(|| panic!("{uploader}: missing {secret_key}"));
+            assert_eq!(secret.kind, FieldKind::Secret, "{uploader}.{secret_key}");
+        }
+    }
+
+    #[test]
+    fn nested_struct_fields_round_trip_and_preserve_sealed_secrets() {
+        use sharex_uploaders::instance_secrets::{
+            SEALED_MARKER, has_inline_secrets, load_instance_secrets, seal_instance,
+        };
+        use sharex_uploaders::instances::{DestinationInstance, PremadeFileType};
+        use sharex_uploaders::oauth::MemorySecretStore;
+
+        let store = MemorySecretStore::new();
+        let mut inst = DestinationInstance {
+            id: "chev-1".into(),
+            name: "My Chevereto".into(),
+            uploader: "Chevereto".into(),
+            accepts: vec![PremadeFileType::Images],
+            settings: json!({
+                "CheveretoUploader": {
+                    "UploadURL": "https://img.example.com/api/1/upload",
+                    "APIKey": "super-secret-api-key"
+                },
+                "CheveretoDirectURL": true
+            }),
+            secret_ref: None,
+        };
+        seal_instance(&store, &mut inst, None).unwrap();
+        assert!(!has_inline_secrets(&inst.settings));
+        assert_eq!(inst.settings["CheveretoUploader"]["APIKey"], json!(SEALED_MARKER));
+
+        // Form exposes nested CheveretoUploader fields with APIKey masked as Secret.
+        let (fields, unsupported) = form_fields_for_uploader(&inst.settings, "Chevereto");
+        assert!(unsupported.is_empty(), "{unsupported:?}");
+        let url_idx = fields.iter().position(|f| f.key == "CheveretoUploader.UploadURL").unwrap();
+        let key_idx = fields.iter().position(|f| f.key == "CheveretoUploader.APIKey").unwrap();
+        let direct_idx = fields.iter().position(|f| f.key == "CheveretoDirectURL").unwrap();
+        assert_eq!(fields[key_idx].kind, FieldKind::Secret);
+
+        // Edit only UploadURL and DirectURL; leave sealed APIKey untouched.
+        let mut raw = raw_of_all(&fields);
+        assert!(!secret_edited(&fields, &raw));
+        raw[url_idx] = RawInput::Text("https://new.example.com/api/1/upload".into());
+        raw[direct_idx] = RawInput::Bool(false);
+        assert!(!secret_edited(&fields, &raw));
+
+        inst.settings = apply_form(&inst.settings, &fields, &raw).unwrap();
+        seal_instance(&store, &mut inst, None).unwrap();
+        assert!(!has_inline_secrets(&inst.settings));
+        assert_eq!(inst.settings["CheveretoUploader"]["UploadURL"], json!("https://new.example.com/api/1/upload"));
+        assert_eq!(inst.settings["CheveretoUploader"]["APIKey"], json!(SEALED_MARKER));
+        assert_eq!(inst.settings["CheveretoDirectURL"], json!(false));
+
+        // Stored secret is still intact in the secret store.
+        let stored = load_instance_secrets(&store, inst.secret_ref.as_deref()).unwrap();
+        assert_eq!(stored.get("CheveretoUploader.APIKey").map(String::as_str), Some("super-secret-api-key"));
+
+        // Now replace the secret through the form and verify re-sealing updates the store without leaking to JSON.
+        let (fields2, _) = form_fields_for_uploader(&inst.settings, "Chevereto");
+        let mut raw2 = raw_of_all(&fields2);
+        let key_idx2 = fields2.iter().position(|f| f.key == "CheveretoUploader.APIKey").unwrap();
+        raw2[key_idx2] = RawInput::Text("rotated-secret-key".into());
+        assert!(secret_edited(&fields2, &raw2));
+        inst.settings = apply_form(&inst.settings, &fields2, &raw2).unwrap();
+        seal_instance(&store, &mut inst, None).unwrap();
+        assert!(!has_inline_secrets(&inst.settings));
+        assert_eq!(inst.settings["CheveretoUploader"]["APIKey"], json!(SEALED_MARKER));
+        let stored2 = load_instance_secrets(&store, inst.secret_ref.as_deref()).unwrap();
+        assert_eq!(stored2.get("CheveretoUploader.APIKey").map(String::as_str), Some("rotated-secret-key"));
+    }
+
+    #[test]
+    fn flickr_form_skips_oauth_info_and_keeps_it_untouched() {
+        let cfg = sharex_uploaders::UploadersConfig::default();
+        let mut base = sharex_uploaders::instances::snapshot_settings_from_config("Flickr", &cfg);
+        base["FlickrOAuthInfo"] = json!({ "ConsumerKey": "ck-123" });
+        let (fields, unsupported) = form_fields_for_uploader(&base, "Flickr");
+        assert!(unsupported.is_empty(), "{unsupported:?}");
+        assert!(!fields.iter().any(|f| f.key.contains("OAuth")));
+        let direct = fields.iter().position(|f| f.key == "DirectLink").expect("DirectLink");
+        let title = fields.iter().position(|f| f.key == "Title").expect("Title");
+        assert!(fields[title].description.is_some());
+
+        let mut raw = raw_of_all(&fields);
+        raw[direct] = RawInput::Bool(!base["DirectLink"].as_bool().unwrap_or(false));
+        raw[title] = RawInput::Text("Holiday".into());
+        let updated = apply_form(&base, &fields, &raw).unwrap();
+        assert_eq!(updated["Title"], json!("Holiday"));
+        assert_eq!(updated["FlickrOAuthInfo"], json!({ "ConsumerKey": "ck-123" }));
+    }
+
+    #[test]
+    fn custom_uploader_falls_back_to_generic_form_with_json_fallback_note() {
+        let base = json!({
+            "Name": "My Host",
+            "RequestURL": "https://host.example/upload",
+            "Headers": { "X-Test": "1" }
+        });
+        let (fields, unsupported) = form_fields_for_uploader(&base, "CustomUploader");
+        assert!(fields.iter().any(|f| f.key == "Name"));
+        assert!(fields.iter().any(|f| f.key == "RequestURL"));
+        assert_eq!(unsupported, vec!["Headers".to_string()]);
     }
 }

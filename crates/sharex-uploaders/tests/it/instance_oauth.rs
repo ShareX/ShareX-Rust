@@ -447,3 +447,180 @@ fn a_failed_write_back_is_reported_to_the_user() {
     assert!(warning.contains("sign in") && warning.contains("keyring locked") && !warning.contains("N-R"), "{warning}");
     assert_eq!(cfg.box_oauth2_info.unwrap().token.unwrap().access_token, "N", "this upload still uses the new token");
 }
+
+fn flickr_instance(id: &str, name: &str) -> DestinationInstance {
+    DestinationInstance {
+        id: id.into(),
+        name: name.into(),
+        uploader: "Flickr".into(),
+        accepts: vec![sharex_uploaders::instances::PremadeFileType::Images],
+        settings: json!({ "DirectLink": true }),
+        secret_ref: None,
+    }
+}
+
+fn photobucket_instance(id: &str, name: &str) -> DestinationInstance {
+    DestinationInstance {
+        id: id.into(),
+        name: name.into(),
+        uploader: "Photobucket".into(),
+        accepts: vec![sharex_uploaders::instances::PremadeFileType::Images],
+        settings: json!({}),
+        secret_ref: None,
+    }
+}
+
+#[test]
+fn flickr_oauth1_per_instance_sign_in_isolation_and_sign_out() {
+    let store = MemorySecretStore::new();
+    let mut legacy = UploadersConfig::default();
+    let mut legacy_info = sharex_uploaders::oauth::OAuthInfo::new("legacy-ck", "legacy-cs");
+    legacy_info.user_token = "LEGACY-FLICKR-TOK".into();
+    legacy_info.user_secret = "LEGACY-FLICKR-SEC".into();
+    legacy.flickr_oauth_info = Some(legacy_info);
+    let legacy_before = legacy_bytes(&legacy);
+
+    assert!(instance_oauth::is_oauth1_uploader("Flickr"));
+    assert!(instance_oauth::supports_instance_sign_in("Flickr"));
+    assert_eq!(instance_oauth::account_key_for("Flickr"), Some("FlickrOAuthInfo"));
+    assert_eq!(instance_oauth::legacy_oauth1_consumer_for("Flickr", &legacy), Some(("legacy-ck".into(), "legacy-cs".into())));
+
+    let mut a = flickr_instance("fl-a", "Flickr A");
+    a.settings["FlickrOAuthInfo"] = json!({ "ConsumerKey": "ck-a", "ConsumerSecret": "cs-a" });
+    sharex_uploaders::instance_secrets::seal_instance(&store, &mut a, None).unwrap();
+    assert!(!is_signed_in(&store, &a));
+    assert_eq!(instance_oauth::resolve_oauth1_consumer(&store, &a, None).unwrap(), ("ck-a".into(), "cs-a".into()));
+
+    // Instance B falls back to legacy consumer key/secret (never legacy tokens).
+    let b = flickr_instance("fl-b", "Flickr B");
+    assert_eq!(
+        instance_oauth::resolve_oauth1_consumer(&store, &b, instance_oauth::legacy_oauth1_consumer_for("Flickr", &legacy)).unwrap(),
+        ("legacy-ck".into(), "legacy-cs".into())
+    );
+
+    // Mock OAuth 1.0a request_token + access_token for A.
+    let (base, recorded) = serve_sequence(vec![
+        ("200 OK", "oauth_callback_confirmed=true&oauth_token=REQ-A&oauth_token_secret=REQ-SEC-A"),
+        ("200 OK", "oauth_token=USER-TOK-A&oauth_token_secret=USER-SEC-A"),
+    ]);
+    let endpoints = instance_oauth::OAuth1Endpoints {
+        request_token_url: format!("{base}/request_token"),
+        authorize_url: format!("{base}/authorize"),
+        access_token_url: format!("{base}/access_token"),
+    };
+    let pending = instance_oauth::begin_oauth1_at(&Job::default(), "Flickr", ("ck-a".into(), "cs-a".into()), &endpoints).unwrap();
+    assert!(pending.url.starts_with(&format!("{base}/authorize?oauth_token=REQ-A")), "{}", pending.url);
+    assert!(pending.url.ends_with("&perms=write"), "{}", pending.url);
+
+    // Complete using a full callback URL containing oauth_verifier.
+    let signed = instance_oauth::complete_oauth1(
+        &Job::default(),
+        &pending,
+        "https://getsharex.com/callback/?oauth_token=REQ-A&oauth_verifier=VERIF-123#frag",
+    )
+    .unwrap();
+    instance_oauth::commit_oauth1_sign_in(&store, &mut a, &signed).unwrap();
+    assert!(is_signed_in(&store, &a));
+    assert!(!is_signed_in(&store, &b));
+    assert!(recorded.lock().unwrap()[1].contains("oauth_verifier=VERIF-123"));
+
+    // Tokens and consumer secret MUST NOT appear in instance JSON (FileTypeRoutes.json).
+    let a_json = serde_json::to_string(&a).unwrap();
+    for secret in ["cs-a", "USER-TOK-A", "USER-SEC-A", "REQ-A", "REQ-SEC-A", "VERIF-123"] {
+        assert!(!a_json.contains(secret), "Flickr instance JSON leaked {secret}: {a_json}");
+    }
+    assert!(a_json.contains("\"ConsumerKey\":\"ck-a\""), "{a_json}");
+    assert!(!sharex_uploaders::instance_secrets::has_inline_secrets(&a.settings));
+
+    // Hydrating A applies A's own tokens, never legacy's.
+    let (cfg_a, _) = try_apply_instance_to_config_with_secrets(&legacy, &a, Some(&store)).unwrap();
+    let info_a = cfg_a.flickr_oauth_info.unwrap();
+    assert_eq!(info_a.consumer_key, "ck-a");
+    assert_eq!(info_a.consumer_secret, "cs-a");
+    assert_eq!(info_a.user_token, "USER-TOK-A");
+    assert_eq!(info_a.user_secret, "USER-SEC-A");
+    assert_eq!(legacy_bytes(&legacy), legacy_before);
+
+    // Sign out A: clears user tokens, preserves ConsumerKey + consumer_secret so A can sign in again.
+    sign_out_instance(&store, &mut a).unwrap();
+    assert!(!is_signed_in(&store, &a));
+    assert_eq!(instance_oauth::resolve_oauth1_consumer(&store, &a, None).unwrap(), ("ck-a".into(), "cs-a".into()));
+    let (cfg_a_out, _) = try_apply_instance_to_config_with_secrets(&legacy, &a, Some(&store)).unwrap();
+    let info_a_out = cfg_a_out.flickr_oauth_info.unwrap();
+    assert!(info_a_out.user_token.is_empty() && info_a_out.user_secret.is_empty(), "signed-out instance must not inherit legacy tokens");
+    assert_eq!(legacy_bytes(&legacy), legacy_before);
+
+    // Also verify B (unsealed) is untouched.
+    assert!(b.secret_ref.is_none());
+}
+
+#[test]
+fn photobucket_oauth1_per_instance_sign_in_and_sign_out() {
+    let store = MemorySecretStore::new();
+    assert!(instance_oauth::is_oauth1_uploader("Photobucket"));
+    assert_eq!(instance_oauth::account_key_for("Photobucket"), Some("PhotobucketOAuthInfo"));
+    // Live Photobucket endpoints are unavailable over HTTPS.
+    let live_err = instance_oauth::begin_oauth1(&Job::default(), "Photobucket", ("ck".into(), "cs".into()))
+        .err()
+        .expect("live Photobucket should report unavailable");
+    assert!(live_err.contains("HTTPS") || live_err.contains("Photobucket"), "{live_err}");
+
+    // Offline/mocked OAuth 1.0a flow via explicit endpoints.
+    let mut inst = photobucket_instance("pb-1", "Photobucket 1");
+    let (base, _) = serve_sequence(vec![
+        ("200 OK", "oauth_token=PB-REQ&oauth_token_secret=PB-REQ-SEC"),
+        ("200 OK", "oauth_token=PB-USER-TOK&oauth_token_secret=PB-USER-SEC&subdomain=s123.photobucket.com&username=alice"),
+    ]);
+    let endpoints = instance_oauth::OAuth1Endpoints {
+        request_token_url: format!("{base}/request_token"),
+        authorize_url: format!("{base}/authorize"),
+        access_token_url: format!("{base}/access_token"),
+    };
+    let pending = instance_oauth::begin_oauth1_at(&Job::default(), "Photobucket", ("pb-ck".into(), "pb-cs".into()), &endpoints).unwrap();
+    let signed = instance_oauth::complete_oauth1(&Job::default(), &pending, "987654").unwrap();
+    assert_eq!(signed.who, "alice");
+    instance_oauth::commit_oauth1_sign_in(&store, &mut inst, &signed).unwrap();
+    assert!(is_signed_in(&store, &inst));
+
+    // Settings keep non-secret ConsumerKey and PhotobucketAccountInfo, never tokens or consumer secret.
+    let inst_json = serde_json::to_string(&inst).unwrap();
+    for secret in ["pb-cs", "PB-USER-TOK", "PB-USER-SEC", "PB-REQ", "PB-REQ-SEC"] {
+        assert!(!inst_json.contains(secret), "Photobucket instance JSON leaked {secret}: {inst_json}");
+    }
+    assert!(inst_json.contains("s123.photobucket.com"), "{inst_json}");
+    assert!(inst_json.contains("\"ConsumerKey\":\"pb-ck\""), "{inst_json}");
+    assert!(!sharex_uploaders::instance_secrets::has_inline_secrets(&inst.settings));
+
+    // Hydrating applies Photobucket tokens and account info.
+    let (cfg, _) = try_apply_instance_to_config_with_secrets(&UploadersConfig::default(), &inst, Some(&store)).unwrap();
+    let info = cfg.photobucket_oauth_info.unwrap();
+    assert_eq!(info.consumer_key, "pb-ck");
+    assert_eq!(info.consumer_secret, "pb-cs");
+    assert_eq!(info.user_token, "PB-USER-TOK");
+    assert_eq!(info.user_secret, "PB-USER-SEC");
+    let acct = cfg.photobucket_account_info.unwrap();
+    assert_eq!(acct.subdomain, "s123.photobucket.com");
+    assert_eq!(acct.album_id, "alice");
+
+    // Sign out clears tokens AND PhotobucketAccountInfo.
+    sign_out_instance(&store, &mut inst).unwrap();
+    assert!(!is_signed_in(&store, &inst));
+    assert!(inst.settings.get("PhotobucketAccountInfo").is_none());
+    assert_eq!(instance_oauth::resolve_oauth1_consumer(&store, &inst, None).unwrap(), ("pb-ck".into(), "pb-cs".into()));
+}
+
+#[test]
+fn normalize_pasted_verifier_handles_pins_callbacks_and_rejects_bad_input() {
+    use sharex_uploaders::oauth::pasted::normalize_pasted_verifier;
+    assert_eq!(normalize_pasted_verifier("  123-456-789  ").unwrap(), "123-456-789");
+    assert_eq!(
+        normalize_pasted_verifier("https://getsharex.com/callback/?oauth_token=abc&oauth_verifier=xyz789#done").unwrap(),
+        "xyz789"
+    );
+    assert!(normalize_pasted_verifier("").is_err());
+    assert!(normalize_pasted_verifier("   ").is_err());
+    assert!(normalize_pasted_verifier("abc def").is_err());
+    assert!(normalize_pasted_verifier("https://getsharex.com/callback/?error=denied").is_err());
+    assert!(normalize_pasted_verifier("https://getsharex.com/callback/?oauth_token=only").is_err());
+    assert!(normalize_pasted_verifier("https://getsharex.com/callback/?oauth_verifier=a&oauth_verifier=b").is_err());
+}

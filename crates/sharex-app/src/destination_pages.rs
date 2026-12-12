@@ -219,7 +219,7 @@ pub fn clamp_page_selections(page: &str, config: &mut UploadersConfig) -> bool {
 }
 
 /// An enum of the settings: its C# name and its values, each with the text of its `[Description]`, or its name.
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub struct Choices {
     pub type_name: &'static str,
     pub values: &'static [(&'static str, &'static str)],
@@ -759,6 +759,75 @@ pub fn page(id: &str) -> Option<(&'static CategoryDef, &'static PageDef)> {
     CATEGORIES.iter().find_map(|c| c.pages.iter().find(|p| p.id == id).map(|p| (c, p)))
 }
 
+/// Maps a `DestinationInstance::uploader` identifier to its C# page prefixes and ordered [`Member`] schema.
+/// Whole-struct uploaders (`Flickr`, `Pastebin`, `PrivateBin`, `ImageShack`, `Lambda`, `Pomf`, `ImgFish`, `Plik`,
+/// `Kutt`, `AmazonS3`) return their struct's own members with empty prefixes; flat-merge uploaders return their
+/// `UploadersConfig` page members and prefixes.
+pub fn uploader_form_schema(uploader: &str) -> (&'static [&'static str], Vec<&'static Member>) {
+    let whole: Option<&'static [Member]> = match uploader {
+        "AmazonS3" => Some(AMAZON_S3),
+        "Flickr" => Some(FLICKR),
+        "ImageShack" => Some(IMAGE_SHACK),
+        "ImgFish" => Some(IMG_FISH),
+        "Kutt" => Some(KUTT),
+        "Lambda" => Some(LAMBDA),
+        "Pastebin" => Some(PASTEBIN),
+        "Plik" => Some(PLIK),
+        "Pomf" => Some(POMF),
+        "PrivateBin" => Some(PRIVATEBIN),
+        _ => None,
+    };
+    if let Some(members) = whole {
+        return (&[], members.iter().collect());
+    }
+    let page_id = match uploader {
+        "Imgur" => Some("imgur"),
+        "Photobucket" => Some("photobucket"),
+        "Chevereto" => Some("chevereto"),
+        "Vgyme" => Some("vgyme"),
+        "Paste_ee" => Some("paste-ee"),
+        "Gist" => Some("gist"),
+        "Upaste" => Some("upaste"),
+        "Hastebin" => Some("hastebin"),
+        "OneTimeSecret" => Some("one-time-secret"),
+        "Pastie" => Some("pastie"),
+        "Dropbox" => Some("dropbox"),
+        "OneDrive" => Some("onedrive"),
+        "GoogleDrive" => Some("google-drive"),
+        "Puush" => Some("puush"),
+        "Box" => Some("box"),
+        "Mega" => Some("mega"),
+        "GoogleCloudStorage" => Some("google-cloud-storage"),
+        "AzureStorage" => Some("azure-storage"),
+        "BackblazeB2" => Some("backblaze-b2"),
+        "OwnCloud" => Some("owncloud"),
+        "Immich" => Some("immich"),
+        "MediaFire" => Some("mediafire"),
+        "Pushbullet" => Some("pushbullet"),
+        "SendSpace" => Some("sendspace"),
+        "Localhostr" => Some("hostr"),
+        "Lithiio" => Some("lobfile"),
+        "Seafile" => Some("seafile"),
+        "Sul" => Some("sul"),
+        "Streamable" => Some("streamable"),
+        "YouTube" => Some("youtube"),
+        "Email" => Some("email"),
+        "Bitly" => Some("bitly"),
+        "Yourls" => Some("yourls"),
+        "Polr" => Some("polr"),
+        "Firebase" => Some("firebase"),
+        "ZeroWidthShortener" => Some("zero-width"),
+        _ => None,
+    };
+    let Some(id) = page_id else {
+        return (&[], Vec::new());
+    };
+    let Some(def) = CATEGORIES.iter().flat_map(|c| c.pages.iter()).find(|p| p.id == id) else {
+        return (&[], Vec::new());
+    };
+    (def.prefixes, page_members(def).collect())
+}
+
 /// One step of a path into the settings' JSON.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Step {
@@ -827,7 +896,7 @@ pub fn page_members(def: &PageDef) -> impl Iterator<Item = &'static Member> {
 }
 
 /// `GetTopLevelLabel`: the property's name without the page's prefix.
-fn top_level_label(name: &str, prefixes: &[&str]) -> String {
+pub fn top_level_label(name: &str, prefixes: &[&str]) -> String {
     if name == "LocalhostAccountList" {
         return sharex_l10n::tr(s::DestinationSettings_Accounts).into();
     }

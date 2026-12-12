@@ -636,7 +636,6 @@ pub fn photobucket_authorization_url(job: &Job, errors: &mut Vec<String>, oauth:
     None
 }
 
-#[cfg(test)]
 pub fn photobucket_authorization_url_at(
     job: &Job,
     errors: &mut Vec<String>,
@@ -659,7 +658,6 @@ pub fn photobucket_access_token(
     None
 }
 
-#[cfg(test)]
 pub fn photobucket_access_token_at(
     job: &Job,
     errors: &mut Vec<String>,

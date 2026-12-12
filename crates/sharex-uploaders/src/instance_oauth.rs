@@ -8,17 +8,18 @@
 //! Sign-in is split in two so a UI can run the slow half off its thread: [`authorize_instance`] talks to the browser
 //! and the provider and touches no store, [`commit_sign_in`] writes the result to the instance's entry.
 
-use crate::config::UploadersConfig;
+use crate::config::{PhotobucketAccountInfo, UploadersConfig};
 use crate::http::Job;
+use crate::image_hosts;
 use crate::instance_secrets::{
-    instance_secret_key, load_instance_secrets, oauth_keys_for, oauth2_slot_mut, seal_instance,
+    instance_secret_key, load_instance_secrets, oauth_keys_for, oauth1_ref, oauth2_slot_mut, seal_instance,
 };
 use crate::instances::DestinationInstance;
 use crate::oauth::listener::{OAuthListenerError, authorize_in_browser};
 use crate::oauth::oauth2::{self, OAuth2ClientConfig};
+use crate::oauth::pasted::{normalize_pasted_code, normalize_pasted_verifier};
 use crate::oauth::secrets::SecretStore;
-use crate::oauth::pasted::normalize_pasted_code;
-use crate::oauth::{OAuth2ChallengeMethod, OAuth2Info, OAuth2Token};
+use crate::oauth::{OAuth2ChallengeMethod, OAuth2Info, OAuth2Token, OAuthInfo};
 use crate::{box_storage, dropbox, gcs, gist, google_drive, imgur, onedrive, youtube};
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
@@ -87,31 +88,63 @@ pub fn oauth2_client_config_for(uploader: &str) -> Option<OAuth2ClientConfig> {
     })
 }
 
-/// The `UploadersConfig` account key of an OAuth 2.0 uploader (`"DropboxOAuth2Info"`), `None` for any other.
-pub fn account_key_for(uploader: &str) -> Option<&'static str> {
+/// Whether `uploader` signs in with OAuth 1.0a (Flickr or Photobucket).
+pub fn is_oauth1_uploader(uploader: &str) -> bool {
+    matches!(uploader, "Flickr" | "Photobucket")
+}
+
+/// Whether `uploader` supports per-instance OAuth sign-in (OAuth 2.0 or OAuth 1.0a).
+pub fn supports_instance_sign_in(uploader: &str) -> bool {
+    oauth2_client_config_for(uploader).is_some() || is_oauth1_uploader(uploader)
+}
+
+fn oauth2_account_key_for(uploader: &str) -> Option<&'static str> {
     oauth2_client_config_for(uploader)?;
     oauth_keys_for(uploader).first().copied()
+}
+
+fn oauth1_account_key_for(uploader: &str) -> Option<&'static str> {
+    is_oauth1_uploader(uploader).then(|| oauth_keys_for(uploader).first().copied()).flatten()
+}
+
+/// The `UploadersConfig` account key of an OAuth 2.0 or OAuth 1.0a uploader (`"DropboxOAuth2Info"`,
+/// `"FlickrOAuthInfo"`, `"PhotobucketOAuthInfo"`), `None` for any other.
+pub fn account_key_for(uploader: &str) -> Option<&'static str> {
+    supports_instance_sign_in(uploader).then(|| oauth_keys_for(uploader).first().copied()).flatten()
 }
 
 /// A client ID and secret copied from the legacy account of `uploader` (never its tokens), for an instance that has
 /// none of its own. `None` when the legacy account has no client ID.
 pub fn legacy_client_for(uploader: &str, config: &UploadersConfig) -> Option<(String, String)> {
-    let key = account_key_for(uploader)?;
+    let key = oauth2_account_key_for(uploader)?;
     let mut copy = config.clone();
     let info = oauth2_slot_mut(&mut copy, key)?.as_ref()?;
     (!info.client_id.is_empty()).then(|| (info.client_id.clone(), info.client_secret.clone()))
+}
+
+/// A consumer key and secret copied from the legacy OAuth 1.0a account of `uploader` (never its tokens), for an
+/// instance that has none of its own. `None` when the legacy account has no consumer key or secret.
+pub fn legacy_oauth1_consumer_for(uploader: &str, config: &UploadersConfig) -> Option<(String, String)> {
+    let key = oauth1_account_key_for(uploader)?;
+    let info = oauth1_ref(config, key)?.as_ref()?;
+    (!info.consumer_key.is_empty() && !info.consumer_secret.is_empty())
+        .then(|| (info.consumer_key.clone(), info.consumer_secret.clone()))
 }
 
 fn secret_of(secrets: &BTreeMap<String, String>, key: &str, field: &str) -> Option<String> {
     secrets.get(&format!("{key}.{field}")).cloned().filter(|v| !v.is_empty())
 }
 
-/// Whether the instance has a stored access token. Reads the store; a missing or unreadable entry is "not signed in".
+/// Whether the instance has a stored access token (OAuth 2.0) or user token & secret (OAuth 1.0a). Reads the store; a
+/// missing or unreadable entry is "not signed in".
 pub fn is_signed_in(store: &dyn SecretStore, instance: &DestinationInstance) -> bool {
     let Some(key) = account_key_for(&instance.uploader) else { return false };
-    load_instance_secrets(store, instance.secret_ref.as_deref())
-        .map(|s| secret_of(&s, key, "access_token").is_some())
-        .unwrap_or(false)
+    let Ok(s) = load_instance_secrets(store, instance.secret_ref.as_deref()) else { return false };
+    if is_oauth1_uploader(&instance.uploader) {
+        secret_of(&s, key, "UserToken").is_some() && secret_of(&s, key, "user_secret").is_some()
+    } else {
+        secret_of(&s, key, "access_token").is_some()
+    }
 }
 
 /// The client ID and secret the instance signs in with: its own (`Client_ID` in its settings, the secret in its entry),
@@ -121,7 +154,7 @@ pub fn resolve_client(
     instance: &DestinationInstance,
     fallback: Option<(String, String)>,
 ) -> Result<(String, String), String> {
-    let key = account_key_for(&instance.uploader).ok_or_else(|| format!("{} does not sign in with OAuth 2.0.", instance.uploader))?;
+    let key = oauth2_account_key_for(&instance.uploader).ok_or_else(|| format!("{} does not sign in with OAuth 2.0.", instance.uploader))?;
     let secrets = load_instance_secrets(store, instance.secret_ref.as_deref())
         .map_err(|e| format!("The credentials of '{}' could not be read: {e}", instance.name))?;
     let id = instance
@@ -167,7 +200,7 @@ pub fn authorize_instance(
     open_browser: impl FnOnce(&str),
     timeout: Duration,
 ) -> Result<SignedIn, String> {
-    let account_key = account_key_for(uploader).ok_or_else(|| format!("{uploader} does not sign in with OAuth 2.0."))?;
+    let account_key = oauth2_account_key_for(uploader).ok_or_else(|| format!("{uploader} does not sign in with OAuth 2.0."))?;
     let mut info = OAuth2Info::new(client.0, client.1);
     let mut errors = Vec::new();
     match authorize_in_browser(job, &mut errors, &mut info, config, open_browser, timeout) {
@@ -289,7 +322,7 @@ pub struct PendingCode {
 /// Builds the authorization address of a pasted-code sign-in (PKCE where configured, no loopback, no `state`:
 /// the user carries the code by hand, so there is no redirect to forge). Opens nothing and stores nothing.
 pub fn begin_pasted_code(uploader: &str, client: (String, String), config: &OAuth2ClientConfig) -> Result<PendingCode, String> {
-    let account_key = account_key_for(uploader).ok_or_else(|| format!("{uploader} does not sign in with OAuth 2.0."))?;
+    let account_key = oauth2_account_key_for(uploader).ok_or_else(|| format!("{uploader} does not sign in with OAuth 2.0."))?;
     let mut info = OAuth2Info::new(client.0, client.1);
     let redirect_uri = pasted_redirect_uri(uploader).map(str::to_string);
     let url = if uploader == "Imgur" {
@@ -357,7 +390,7 @@ fn set_account_object(settings: &mut Value, key: &str, client_id: &str) {
 /// unchanged and the store was not written. Call it against the instance as it is now (not a copy taken before the
 /// browser opened), so a settings change made meanwhile is kept.
 pub fn commit_sign_in(store: &dyn SecretStore, instance: &mut DestinationInstance, signed: &SignedIn) -> Result<(), String> {
-    if account_key_for(&instance.uploader) != Some(signed.account_key) {
+    if oauth2_account_key_for(&instance.uploader) != Some(signed.account_key) {
         return Err("The instance changed while signing in. Nothing was stored.".into());
     }
     let mut candidate = instance.clone();
@@ -400,19 +433,259 @@ pub fn sign_in_instance(
     sign_in_instance_with_config(job, store, instance, None, &config, open_browser, timeout)
 }
 
-/// Deletes this instance's tokens from its own secret entry. It keeps the account object, `Client_ID` and client
-/// secret, so the instance stays sealed and can sign in again. Another instance and `UploadersConfig.json` are not touched.
+/// The consumer key and secret an OAuth 1.0a instance signs in with: its own (`ConsumerKey` in its settings, the
+/// secret in its entry), else `fallback` (see [`legacy_oauth1_consumer_for`]). Fails with a plain message when there
+/// is none.
+pub fn resolve_oauth1_consumer(
+    store: &dyn SecretStore,
+    instance: &DestinationInstance,
+    fallback: Option<(String, String)>,
+) -> Result<(String, String), String> {
+    let key = oauth1_account_key_for(&instance.uploader)
+        .ok_or_else(|| format!("{} does not sign in with OAuth 1.0a.", instance.uploader))?;
+    let secrets = load_instance_secrets(store, instance.secret_ref.as_deref())
+        .map_err(|e| format!("The credentials of '{}' could not be read: {e}", instance.name))?;
+    let consumer_key = instance
+        .settings
+        .get(key)
+        .and_then(|o| o.get("ConsumerKey"))
+        .and_then(Value::as_str)
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(ck) = consumer_key {
+        let secret = secret_of(&secrets, key, "ConsumerSecret")
+            .or_else(|| secret_of(&secrets, key, "consumer_secret"))
+            .unwrap_or_default();
+        if !secret.is_empty() {
+            return Ok((ck, secret));
+        }
+    }
+    fallback
+        .filter(|(ck, cs)| !ck.is_empty() && !cs.is_empty())
+        .ok_or_else(|| {
+            format!(
+                "'{}' has no ConsumerKey / ConsumerSecret. Add {{\"{key}\": {{\"ConsumerKey\": \"...\", \"ConsumerSecret\": \"...\"}}}} to its settings, apply them, then sign in.",
+                instance.name
+            )
+        })
+}
+
+/// OAuth 1.0a request-token, authorize, and access-token endpoints.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OAuth1Endpoints {
+    pub request_token_url: String,
+    pub authorize_url: String,
+    pub access_token_url: String,
+}
+
+/// Real provider OAuth 1.0a endpoints for `uploader`. Photobucket's old endpoints do not answer on HTTPS, so it
+/// returns [`image_hosts::PHOTOBUCKET_UNAVAILABLE`].
+pub fn oauth1_endpoints_for(uploader: &str) -> Result<OAuth1Endpoints, String> {
+    match uploader {
+        "Flickr" => Ok(OAuth1Endpoints {
+            request_token_url: image_hosts::FLICKR_REQUEST_TOKEN_URL.into(),
+            authorize_url: image_hosts::FLICKR_AUTHORIZE_URL.into(),
+            access_token_url: image_hosts::FLICKR_ACCESS_TOKEN_URL.into(),
+        }),
+        "Photobucket" => Err(image_hosts::PHOTOBUCKET_UNAVAILABLE.into()),
+        _ => Err(format!("{uploader} does not sign in with OAuth 1.0a.")),
+    }
+}
+
+/// An OAuth 1.0a sign-in that obtained a request token and waits for the pasted verifier. Holds consumer and request
+/// token secrets: it has no `Debug` on purpose.
+#[derive(Clone)]
+pub struct PendingOAuth1 {
+    uploader: String,
+    account_key: &'static str,
+    info: OAuthInfo,
+    access_token_url: String,
+    /// The authorization address to open in the browser.
+    pub url: String,
+}
+
+/// A completed OAuth 1.0a sign-in, not yet stored. Holds tokens: it has no `Debug` on purpose.
+pub struct SignedInOAuth1 {
+    account_key: &'static str,
+    info: OAuthInfo,
+    photobucket_account: Option<PhotobucketAccountInfo>,
+    /// The account's display name when the provider reports one (e.g. Photobucket username), else empty.
+    pub who: String,
+}
+
+impl SignedInOAuth1 {
+    /// The signed-in OAuth 1.0a account itself.
+    pub fn into_account(self) -> OAuthInfo {
+        self.info
+    }
+}
+
+/// Starts an OAuth 1.0a sign-in for `uploader` using its live provider endpoints. Makes an HTTP request to obtain a
+/// request token, so call this off the UI thread. Touches no store.
+pub fn begin_oauth1(job: &Job, uploader: &str, consumer: (String, String)) -> Result<PendingOAuth1, String> {
+    let endpoints = oauth1_endpoints_for(uploader)?;
+    begin_oauth1_at(job, uploader, consumer, &endpoints)
+}
+
+/// [`begin_oauth1`] with explicit endpoints (for tests and custom endpoints).
+pub fn begin_oauth1_at(
+    job: &Job,
+    uploader: &str,
+    consumer: (String, String),
+    endpoints: &OAuth1Endpoints,
+) -> Result<PendingOAuth1, String> {
+    let account_key = oauth1_account_key_for(uploader)
+        .ok_or_else(|| format!("{uploader} does not sign in with OAuth 1.0a."))?;
+    if consumer.0.is_empty() || consumer.1.is_empty() {
+        return Err("Consumer key and secret are required to sign in.".into());
+    }
+    let mut info = OAuthInfo::new(consumer.0, consumer.1);
+    let mut errors = Vec::new();
+    let url = match uploader {
+        "Flickr" => image_hosts::flickr_authorization_url_at(
+            job,
+            &mut errors,
+            &mut info,
+            &endpoints.request_token_url,
+            &endpoints.authorize_url,
+        ),
+        "Photobucket" => image_hosts::photobucket_authorization_url_at(
+            job,
+            &mut errors,
+            &mut info,
+            &endpoints.request_token_url,
+            &endpoints.authorize_url,
+        ),
+        _ => return Err(format!("{uploader} does not sign in with OAuth 1.0a.")),
+    };
+    if job.is_cancelled() {
+        return Err("Sign-in was cancelled.".into());
+    }
+    let Some(url) = url else {
+        return Err("Sign-in failed: could not obtain an authorization URL from the provider.".into());
+    };
+    Ok(PendingOAuth1 {
+        uploader: uploader.to_string(),
+        account_key,
+        info,
+        access_token_url: endpoints.access_token_url.clone(),
+        url,
+    })
+}
+
+/// Exchanges the pasted OAuth 1.0a `verifier` (bare PIN/code or callback URL) for long-lived user tokens. Touches no
+/// store. On an error `pending` is unchanged so the user can paste again.
+pub fn complete_oauth1(job: &Job, pending: &PendingOAuth1, verifier: &str) -> Result<SignedInOAuth1, String> {
+    let verifier = normalize_pasted_verifier(verifier)?;
+    let mut info = pending.info.clone();
+    let mut errors = Vec::new();
+    let mut photobucket_account = None;
+    let mut who = String::new();
+    let ok = match pending.uploader.as_str() {
+        "Flickr" => image_hosts::flickr_access_token_at(job, &mut errors, &mut info, &verifier, &pending.access_token_url),
+        "Photobucket" => {
+            if let Some(acct) = image_hosts::photobucket_access_token_at(
+                job,
+                &mut errors,
+                &mut info,
+                &verifier,
+                &pending.access_token_url,
+            ) {
+                who = acct.album_id.clone();
+                photobucket_account = Some(acct);
+                true
+            } else {
+                false
+            }
+        }
+        _ => return Err(format!("{} does not sign in with OAuth 1.0a.", pending.uploader)),
+    };
+    if job.is_cancelled() {
+        return Err("Sign-in was cancelled.".into());
+    }
+    if !ok || !info.is_authorized() {
+        return Err("Sign-in failed: the provider did not accept the verification code.".into());
+    }
+    Ok(SignedInOAuth1 { account_key: pending.account_key, info, photobucket_account, who })
+}
+
+fn oauth1_account_extra(key: &str, info: &OAuthInfo) -> BTreeMap<String, String> {
+    let mut extra = BTreeMap::new();
+    extra.insert(format!("{key}.consumer_secret"), info.consumer_secret.clone());
+    extra.insert(format!("{key}.UserToken"), info.user_token.clone());
+    extra.insert(format!("{key}.user_secret"), info.user_secret.clone());
+    // Clear temporary request tokens and any settings-JSON spelling of the consumer secret.
+    extra.insert(format!("{key}.ConsumerSecret"), String::new());
+    extra.insert(format!("{key}.AuthToken"), String::new());
+    extra.insert(format!("{key}.auth_secret"), String::new());
+    extra.insert(format!("{key}.auth_verifier"), String::new());
+    extra
+}
+
+fn set_oauth1_account_object(settings: &mut Value, key: &str, consumer_key: &str) {
+    if !settings.is_object() {
+        *settings = json!({});
+    }
+    if let Value::Object(map) = settings {
+        let mut account = serde_json::Map::new();
+        account.insert("ConsumerKey".into(), json!(consumer_key));
+        map.insert(key.to_string(), Value::Object(account));
+    }
+}
+
+/// Stores a completed OAuth 1.0a sign-in as the instance's own account: consumer secret and user tokens in its secret
+/// entry, only `ConsumerKey` (and non-secret `PhotobucketAccountInfo` when applicable) in its settings. The instance
+/// stays (or becomes) sealed. All or nothing: on an error `instance` is unchanged and the store was not written.
+pub fn commit_oauth1_sign_in(
+    store: &dyn SecretStore,
+    instance: &mut DestinationInstance,
+    signed: &SignedInOAuth1,
+) -> Result<(), String> {
+    if oauth1_account_key_for(&instance.uploader) != Some(signed.account_key) {
+        return Err("The instance changed while signing in. Nothing was stored.".into());
+    }
+    let mut candidate = instance.clone();
+    set_oauth1_account_object(&mut candidate.settings, signed.account_key, &signed.info.consumer_key);
+    if let Some(acct) = &signed.photobucket_account
+        && let Value::Object(map) = &mut candidate.settings
+        && let Ok(v) = serde_json::to_value(acct)
+    {
+        map.insert("PhotobucketAccountInfo".into(), v);
+    }
+    let extra = oauth1_account_extra(signed.account_key, &signed.info);
+    let _guard = entry_guard();
+    seal_instance(store, &mut candidate, Some(&extra))
+        .map_err(|e| format!("The account of '{}' could not be stored securely: {e}. Nothing was changed.", instance.name))?;
+    *instance = candidate;
+    Ok(())
+}
+
+/// Deletes this instance's tokens from its own secret entry. It keeps the account object (`Client_ID` / `ConsumerKey`)
+/// and app secret, so the instance stays sealed and can sign in again. Another instance and `UploadersConfig.json` are
+/// not touched.
 pub fn sign_out_instance(store: &dyn SecretStore, instance: &mut DestinationInstance) -> Result<(), String> {
     let Some(key) = account_key_for(&instance.uploader) else { return Ok(()) };
     if instance.secret_ref.is_none() {
         return Ok(());
     }
     let mut extra = BTreeMap::new();
-    for field in ["access_token", "refresh_token", "expire_date"] {
-        extra.insert(format!("{key}.{field}"), String::new());
-    }
     let mut candidate = instance.clone();
-    set_user_info(&mut candidate.settings, &candidate.uploader.clone(), "");
+    if is_oauth1_uploader(&instance.uploader) {
+        for field in ["UserToken", "user_secret", "AuthToken", "auth_secret", "auth_verifier"] {
+            extra.insert(format!("{key}.{field}"), String::new());
+        }
+        if instance.uploader == "Photobucket"
+            && let Value::Object(map) = &mut candidate.settings
+        {
+            map.remove("PhotobucketAccountInfo");
+        }
+    } else {
+        for field in ["access_token", "refresh_token", "expire_date"] {
+            extra.insert(format!("{key}.{field}"), String::new());
+        }
+        set_user_info(&mut candidate.settings, &candidate.uploader.clone(), "");
+    }
     let _guard = entry_guard();
     seal_instance(store, &mut candidate, Some(&extra))
         .map_err(|e| format!("The account of '{}' could not be removed: {e}", instance.name))?;
@@ -461,7 +734,7 @@ pub fn refresh_before_upload_at(
     if !refreshes_in_csharp(uploader) {
         return Ok(none);
     }
-    let Some(key) = account_key_for(uploader) else { return Ok(none) };
+    let Some(key) = oauth2_account_key_for(uploader) else { return Ok(none) };
     let Some(Some(info)) = oauth2_slot_mut(cfg, key) else { return Ok(none) };
     let expired = info.token.as_ref().is_some_and(OAuth2Token::is_expired);
     let has_refresh = info.token.as_ref().is_some_and(|t| !t.refresh_token.is_empty());
