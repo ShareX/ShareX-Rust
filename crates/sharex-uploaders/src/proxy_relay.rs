@@ -817,6 +817,7 @@ pub(crate) mod tests {
         let expected = h(&format!("{}:{nonce}:{nc}:{cnonce}:auth:{}", h(&format!("{user}:{realm}:{password}")), h(&format!("{method}:{uri}"))));
         c.get("response") == Some(expected.as_str())
     }
+    use md5::Digest as _;
     use sha2::Digest as _;
 
     #[test]

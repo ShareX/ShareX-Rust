@@ -20,9 +20,9 @@ use std::path::Path;
 use std::time::{Duration, Instant};
 
 use crc32fast::Hasher as Crc32Hasher;
-use md5::Md5;
+use md5::{Digest as _, Md5};
 use sha1::Sha1;
-use sha2::{Digest, Sha256, Sha384, Sha512};
+use sha2::{Digest as _, Sha256, Sha384, Sha512};
 
 /// A hash algorithm the tool offers. Legacy spells these `HashType` in `ShareX.HelpersLib` and
 /// `HashCheckerAlgorithm` in `ShareX.Tools`; the two enums mirror each other by value, so one Rust
@@ -208,8 +208,8 @@ fn bytes_to_hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// `HashChecker.GetHashAlgorithm`: one running state per algorithm. The digest crates all
-/// re-export the same `digest::Digest` trait, so one import serves them all.
+/// `HashChecker.GetHashAlgorithm`: one running state per algorithm. `md5`/`sha1` re-export
+/// `digest` 0.10's `Digest` while `sha2` re-exports `digest` 0.11's `Digest`.
 enum Hasher {
     Crc32(Crc32Hasher),
     Md5(Md5),
