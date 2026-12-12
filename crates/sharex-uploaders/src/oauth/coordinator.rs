@@ -51,9 +51,14 @@ impl RefreshCoordinator {
     /// it was made with is the one the account does not have any more.
     pub fn refresh(&self, refresh_token: &str, mut refresh: impl FnMut(&str) -> Option<OAuth2Token>) -> Option<OAuth2Token> {
         let mut current = refresh_token.to_string();
-        // Two rounds at most: the token the coordinator holds may have expired, and then it is refreshed again with
-        // the refresh token it carries. That token is the one the account has, so one more round is enough.
-        for _ in 0..2 {
+        let mut visited = Vec::new();
+        // Follow rotated refresh tokens up to MAX_REFRESHES + 1 hops so a chain of expired tokens reaches the latest
+        // usable token (or refreshes from the latest refresh token), while `visited` prevents cycles.
+        for _ in 0..=MAX_REFRESHES {
+            if visited.iter().any(|seen| seen == &current) {
+                return None;
+            }
+            visited.push(current.clone());
             let entry = self.entry(&current);
             let mut token = entry.token.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
             let Some(kept) = token.as_ref() else {
@@ -67,13 +72,18 @@ impl RefreshCoordinator {
             }
             // The token expired: the refresh token it carries is the one the account has now.
             let next = kept.refresh_token.clone();
-            if next.is_empty() || next == current {
-                // There is no other refresh token to refresh with, so the token is used as it is.
+            if next.is_empty() || next == current || visited.iter().any(|seen| seen == &next) {
+                // There is no other unvisited refresh token to refresh with, so the token is used as it is.
                 return Some(kept.clone());
             }
             current = next;
         }
         None
+    }
+
+    #[cfg(test)]
+    pub(crate) fn shares_state_with(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.refreshes, &other.refreshes)
     }
 
     /// The refresh of `refresh_token`, made when there is none yet.
@@ -227,5 +237,49 @@ mod tests {
             })
             .unwrap();
         assert_eq!(refreshed, token("access-3", "refresh-4"));
+    }
+
+    /// Multiple successive expirations (`r1 -> r2 -> r3 -> r4`) follow the whole chain to the latest usable token
+    /// instead of stopping after two hops.
+    #[test]
+    fn three_rotations_follow_the_chain_to_the_latest_usable_token() {
+        let coordinator = RefreshCoordinator::default();
+
+        let mut expired1 = token("access-2", "r2");
+        expired1.update_expire_date_at(1);
+        assert!(expired1.is_expired());
+        assert_eq!(
+            coordinator.refresh("r1", |used| {
+                assert_eq!(used, "r1");
+                Some(expired1.clone())
+            }),
+            Some(expired1)
+        );
+
+        let mut expired2 = token("access-3", "r3");
+        expired2.update_expire_date_at(1);
+        assert!(expired2.is_expired());
+        assert_eq!(
+            coordinator.refresh("r1", |used| {
+                assert_eq!(used, "r2");
+                Some(expired2.clone())
+            }),
+            Some(expired2)
+        );
+
+        let fresh = token("access-4", "r4");
+        assert_eq!(
+            coordinator.refresh("r1", |used| {
+                assert_eq!(used, "r3");
+                Some(fresh.clone())
+            }),
+            Some(fresh.clone())
+        );
+
+        // A stale caller starting from r1 follows r1 -> r2 -> r3 and gets the usable token without refreshing again.
+        assert_eq!(
+            coordinator.refresh("r1", |_| panic!("should reuse the usable token at the end of the chain")),
+            Some(fresh)
+        );
     }
 }

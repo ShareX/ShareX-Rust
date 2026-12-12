@@ -453,6 +453,7 @@ fn load_remote_folder(ui: &Entity<DestinationUiState>, provider: RemoteProvider,
         cx.notify();
     });
     let initial_token = auth.token.clone();
+    let refresh_coordinator = AppState::get(cx).uploaders.refresh_coordinator.clone();
     let ui_ref = ui.clone();
     run_provider_task(
         ui,
@@ -462,7 +463,14 @@ fn load_remote_folder(ui: &Entity<DestinationUiState>, provider: RemoteProvider,
             let mut errors = Vec::new();
             let items = match provider {
                 RemoteProvider::OneDrive => onedrive::get_path_info(&job, &mut errors, &mut auth, &folder_id).map(|l| onedrive_items_from_list(&l)),
-                RemoteProvider::Box => box_storage::get_files(&job, &mut errors, &mut auth, &folder_id).map(|info| box_folder_items_from_info(&info)),
+                RemoteProvider::Box => box_storage::get_files_with_coordinator(
+                    &job,
+                    &mut errors,
+                    &mut auth,
+                    &folder_id,
+                    Some(&refresh_coordinator),
+                )
+                .map(|info| box_folder_items_from_info(&info)),
             };
             (items, errors, auth)
         },
