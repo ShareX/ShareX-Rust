@@ -509,8 +509,8 @@ fn flickr_oauth1_per_instance_sign_in_isolation_and_sign_out() {
         access_token_url: format!("{base}/access_token"),
     };
     let pending = instance_oauth::begin_oauth1_at(&Job::default(), "Flickr", ("ck-a".into(), "cs-a".into()), &endpoints).unwrap();
-    assert!(pending.url.starts_with(&format!("{base}/authorize?oauth_token=REQ-A")), "{}", pending.url);
-    assert!(pending.url.ends_with("&perms=write"), "{}", pending.url);
+    assert!(pending.url.starts_with(&format!("{base}/authorize?oauth_token=REQ-A")), "unexpected OAuth1 authorize URL prefix");
+    assert!(pending.url.ends_with("&perms=write"), "unexpected OAuth1 authorize URL suffix");
 
     // Complete using a full callback URL containing oauth_verifier.
     let signed = instance_oauth::complete_oauth1(
@@ -526,8 +526,8 @@ fn flickr_oauth1_per_instance_sign_in_isolation_and_sign_out() {
 
     // Tokens and consumer secret MUST NOT appear in instance JSON (FileTypeRoutes.json).
     let a_json = serde_json::to_string(&a).unwrap();
-    for secret in ["cs-a", "USER-TOK-A", "USER-SEC-A", "REQ-A", "REQ-SEC-A", "VERIF-123"] {
-        assert!(!a_json.contains(secret), "Flickr instance JSON leaked {secret}: {a_json}");
+    for needle in ["cs-a", "USER-TOK-A", "USER-SEC-A", "REQ-A", "REQ-SEC-A", "VERIF-123"] {
+        assert!(!a_json.contains(needle), "Flickr instance JSON leaked a sensitive value");
     }
     assert!(a_json.contains("\"ConsumerKey\":\"ck-a\""), "{a_json}");
     assert!(!sharex_uploaders::instance_secrets::has_inline_secrets(&a.settings));
@@ -584,8 +584,8 @@ fn photobucket_oauth1_per_instance_sign_in_and_sign_out() {
 
     // Settings keep non-secret ConsumerKey and PhotobucketAccountInfo, never tokens or consumer secret.
     let inst_json = serde_json::to_string(&inst).unwrap();
-    for secret in ["pb-cs", "PB-USER-TOK", "PB-USER-SEC", "PB-REQ", "PB-REQ-SEC"] {
-        assert!(!inst_json.contains(secret), "Photobucket instance JSON leaked {secret}: {inst_json}");
+    for needle in ["pb-cs", "PB-USER-TOK", "PB-USER-SEC", "PB-REQ", "PB-REQ-SEC"] {
+        assert!(!inst_json.contains(needle), "Photobucket instance JSON leaked a sensitive value");
     }
     assert!(inst_json.contains("s123.photobucket.com"), "{inst_json}");
     assert!(inst_json.contains("\"ConsumerKey\":\"pb-ck\""), "{inst_json}");

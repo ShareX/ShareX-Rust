@@ -1350,8 +1350,8 @@ mod tests {
             assert!(unsupported.is_empty(), "{uploader}: {unsupported:?}");
             let choice = fields.iter().find(|f| f.key == choice_key).unwrap_or_else(|| panic!("{uploader}: missing {choice_key}"));
             assert!(matches!(choice.kind, FieldKind::Choice(_)), "{uploader}.{choice_key}: {:?}", choice.kind);
-            let secret = fields.iter().find(|f| f.key == secret_key).unwrap_or_else(|| panic!("{uploader}: missing {secret_key}"));
-            assert_eq!(secret.kind, FieldKind::Secret, "{uploader}.{secret_key}");
+            let secret = fields.iter().find(|f| f.key == secret_key).unwrap_or_else(|| panic!("{uploader}: missing expected secret field"));
+            assert_eq!(secret.kind, FieldKind::Secret, "{uploader}: expected FieldKind::Secret");
         }
     }
 
