@@ -89,12 +89,13 @@ uuid = { version = "1", features = ["v4", "v5", "serde"] }
 # a window can be given a maximum size, or a new minimum, once it is open (#1705). The fork is
 # `ShareX/gpui-fast`, branch `sharex`; `sharex/gpui-fast-linux/Cargo.toml` there is the package, versioned
 # `0.1.22+sharex.N`.
-# GPUI Fast's core crate (`gpui-fast` 0.1.22) with one ShareX change, `sharex/gpui-fast/Cargo.toml` in the same
+# GPUI Fast's core crate (`gpui-fast` 0.1.22) with two ShareX changes, `sharex/gpui-fast/Cargo.toml` in the same
 # repository, versioned `0.1.22+sharex.N`: a file drop counts as pointer input, so a drop after a key press is not lost
-# (#1441). Every platform builds it, Windows and macOS too, so it stays that one change.
-# GPUI Fast's Windows crate (`gpui-fast-windows` 0.1.22) with one ShareX change, `sharex/gpui-fast-windows/Cargo.toml` in
+# (#1441), and missing-font warnings are suppressed for GPUI Kit's sentinel uninstalled font (#1853). Every platform
+# builds it, Windows and macOS too.
+# GPUI Fast's Windows crate (`gpui-fast-windows` 0.1.22) with two ShareX changes, `sharex/gpui-fast-windows/Cargo.toml` in
 # the same repository, versioned `0.1.22+sharex.N`: quitting while a window that had shown a popup is still open no
-# longer aborts the app on exit (#1720). Windows only.
+# longer aborts the app on exit (#1720), and `RevokeDragDrop` ignores `DRAGDROP_E_NOTREGISTERED` (#1853). Windows only.
 # AccessKit's AT-SPI layer (`accesskit_atspi_common` 0.19.1, which GPUI Fast's Linux crate reaches through
 # `accesskit_unix`), `sharex/accesskit_atspi_common` in the same repository, versioned `0.19.1+sharex.N`: combo boxes and
 # submenus report their expanded state, and a combo box its value, to screen readers (#1226). Linux only.
@@ -112,10 +113,10 @@ gpui-component = { git = "https://github.com/ShareX/gpui-kit", rev = "0b5d5a9a3f
 gpui-base = { git = "https://github.com/ShareX/gpui-kit", rev = "0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f" }
 gpui-component-macros = { git = "https://github.com/ShareX/gpui-kit", rev = "0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f" }
 gpui-kit-assets = { git = "https://github.com/ShareX/gpui-kit", rev = "0b5d5a9a3f7efaa342d316a91a5d9fde47bfb60f" }
-gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "fc72cf9861fd0112d73d33a94ebeac0271311e0c" }
-gpui-fast = { git = "https://github.com/ShareX/gpui-fast", rev = "fc72cf9861fd0112d73d33a94ebeac0271311e0c" }
-gpui-fast-windows = { git = "https://github.com/ShareX/gpui-fast", rev = "fc72cf9861fd0112d73d33a94ebeac0271311e0c" }
-accesskit_atspi_common = { git = "https://github.com/ShareX/gpui-fast", rev = "fc72cf9861fd0112d73d33a94ebeac0271311e0c" }
+gpui-fast-linux = { git = "https://github.com/ShareX/gpui-fast", rev = "8be845f8e9cf263f82422da218bf765f8c094cb2" }
+gpui-fast = { git = "https://github.com/ShareX/gpui-fast", rev = "8be845f8e9cf263f82422da218bf765f8c094cb2" }
+gpui-fast-windows = { git = "https://github.com/ShareX/gpui-fast", rev = "8be845f8e9cf263f82422da218bf765f8c094cb2" }
+accesskit_atspi_common = { git = "https://github.com/ShareX/gpui-fast", rev = "8be845f8e9cf263f82422da218bf765f8c094cb2" }
 
 [profile.dev]
 # Keep workspace crates at opt-level 0 for fast incremental UI rebuilds; hot imaging/rendering workspace crates and

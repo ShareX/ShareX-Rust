@@ -1,7 +1,7 @@
 //! The lines ShareX writes to the debug log as it starts (`Program.Run`), with the Rust and GPUI versions where the C#
 //! app writes the .NET version (D091).
 
-use crate::display_diagnostics::{version_text, GPUI_KIT_VERSION};
+use crate::display_diagnostics::GPUI_KIT_VERSION;
 use sharex_core::AppPaths;
 use std::ffi::OsString;
 
@@ -13,9 +13,9 @@ pub const RUST_VERSION: &str = env!("SHAREX_RUSTC_VERSION");
 #[cfg(test)]
 pub const GPUI_VERSION: &str = "0.1.22";
 
-/// ShareX's patched copy of GPUI Fast's core crate (`[patch.crates-io]`, #1441), on every platform: what the log names as
-/// `GPUI (gpui-fast)`.
-pub const GPUI_CORE_VERSION: &str = "0.1.22+sharex.1";
+/// ShareX's patched copy of GPUI Fast's core crate (`[patch.crates-io]`, #1441, #1853), on every platform: what the log
+/// names as `GPUI (gpui-fast)`.
+pub const GPUI_CORE_VERSION: &str = "0.1.22+sharex.2";
 
 /// ShareX's patched copy of GPUI Fast's Linux platform (`[patch.crates-io]`), named in the log on Linux.
 pub const GPUI_LINUX_VERSION: &str = "0.1.22+sharex.8";
@@ -178,10 +178,20 @@ pub(crate) fn write_flags(options: &crate::StartOptions, paths: &AppPaths) {
     }
 }
 
+/// The version string written to the startup log: the crate version from `Cargo.toml`, with `Portable` appended in
+/// portable mode.
+pub(crate) fn startup_version(portable: bool) -> String {
+    if portable {
+        format!("{} Portable", env!("CARGO_PKG_VERSION"))
+    } else {
+        env!("CARGO_PKG_VERSION").to_string()
+    }
+}
+
 /// Writes the lines for a run that uses `paths`.
 pub(crate) fn write(paths: &AppPaths, detection_method: Option<String>) {
     let startup = Startup {
-        version: version_text(&crate::main_window::title_for(paths.portable)),
+        version: startup_version(paths.portable),
         build: if cfg!(debug_assertions) { "Debug" } else { "Release" },
         command_line: command_line(std::env::args_os()),
         personal_path: format!("{}{}", paths.personal_folder.display(), if paths.sandbox { " (sandbox)" } else { "" }),
@@ -209,6 +219,13 @@ mod tests {
             flags_line(all).as_deref(),
             Some("Flags: Dev, MultiInstance, Portable, SilentRun, Sandbox, IgnoreHotkeyWarning, DisableUpdateCheck, DisableUpload, DisableLogging")
         );
+    }
+
+    #[test]
+    fn the_startup_version_uses_the_package_version() {
+        let pkg = env!("CARGO_PKG_VERSION");
+        assert_eq!(startup_version(false), pkg);
+        assert_eq!(startup_version(true), format!("{pkg} Portable"));
     }
 
     #[test]
