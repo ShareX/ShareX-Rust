@@ -32,9 +32,9 @@ serde_json.workspace = true
 # (`Win32_System_SystemServices`) and data object (`Win32_System_Com_StructuredStorage`, `Win32_System_Memory`).
 # The drop target names the registered drag formats (`RegisterClipboardFormatW`, `Win32_System_DataExchange`): PNG and
 # virtual files. GPUI already builds this version with these features.
-windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
+windows = { version = "0.101", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_System_Com", "Win32_System_Com_StructuredStorage", "Win32_System_DataExchange", "Win32_System_Memory", "Win32_System_Ole", "Win32_System_SystemServices", "Win32_UI_Shell", "Win32_UI_Shell_Common"] }
 # The `#[implement]` macro of the file drag's drop source names `windows_core`, which `windows` re-exports.
-windows-core = "0.62"
+windows-core = "0.101"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies]
 # The save dialog with file types (`save_dialog`, #852): the XDG desktop portal's FileChooser, as GPUI's own save prompt

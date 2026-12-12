@@ -62,7 +62,7 @@ impl Drop for ColorWatch {
 
 /// Reads the portal's accent color, then calls `on_change`, on a background thread, each time the accent the system
 /// reports changes, the first read included (`DBusPlatformSettings` reads it asynchronously too).
-pub fn watch_system_colors(on_change: impl Fn() + Send + 'static) -> Option<ColorWatch> {
+pub fn watch_system_colors(on_change: impl Fn() + Send + Sync + 'static) -> Option<ColorWatch> {
     let stopped = Arc::new(AtomicBool::new(false));
     let thread_stopped = stopped.clone();
     let spawned = std::thread::Builder::new()

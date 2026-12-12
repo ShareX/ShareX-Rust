@@ -524,7 +524,30 @@ unsafe fn outline_of(_face: &IDWriteFontFace, draw: impl FnOnce(&ID2D1Simplified
     let sink: ID2D1SimplifiedGeometrySink = GeometrySink::default().into();
     draw(&sink).ok()?;
     let sink = unsafe { AsImpl::<GeometrySink>::as_impl(&sink) };
-    Some((std::mem::take(&mut *sink.verbs.borrow_mut()), sink.even_odd.get()))
+    let mut state = sink.state.lock().unwrap_or_else(|e| e.into_inner());
+    Some((std::mem::take(&mut state.verbs), state.even_odd))
+}
+
+#[derive(Default)]
+struct GeometrySinkState {
+    verbs: Vec<OutlineVerb>,
+    even_odd: bool,
+    started: bool,
+    current: (f32, f32),
+}
+
+impl GeometrySinkState {
+    fn current_is_not(&self, p: &Vector2) -> bool {
+        self.current.0 != p.x || self.current.1 != p.y
+    }
+
+    fn going_to(&mut self, p: &Vector2) {
+        if !self.started {
+            self.started = true;
+            self.verbs.push(OutlineVerb::Move(self.current.0, self.current.1));
+        }
+        self.current = (p.x, p.y);
+    }
 }
 
 /// `SkDWriteGeometrySink`: DirectWrite's figures as path verbs, a figure's move only once it draws something, each
@@ -532,26 +555,7 @@ unsafe fn outline_of(_face: &IDWriteFontFace, draw: impl FnOnce(&ID2D1Simplified
 #[implement(ID2D1SimplifiedGeometrySink)]
 #[derive(Default)]
 struct GeometrySink {
-    verbs: std::cell::RefCell<Vec<OutlineVerb>>,
-    even_odd: std::cell::Cell<bool>,
-    started: std::cell::Cell<bool>,
-    current: std::cell::Cell<(f32, f32)>,
-}
-
-impl GeometrySink {
-    fn current_is_not(&self, p: &Vector2) -> bool {
-        let c = self.current.get();
-        c.0 != p.X || c.1 != p.Y
-    }
-
-    fn going_to(&self, p: &Vector2) {
-        if !self.started.get() {
-            self.started.set(true);
-            let c = self.current.get();
-            self.verbs.borrow_mut().push(OutlineVerb::Move(c.0, c.1));
-        }
-        self.current.set((p.X, p.Y));
-    }
+    state: std::sync::Mutex<GeometrySinkState>,
 }
 
 /// `SkFloatingPoint<float, 10>::AlmostEquals`: within 10 units in the last place, comparing sign and magnitude.
@@ -585,14 +589,16 @@ fn check_quadratic(c: &[(f32, f32); 4]) -> Option<(f32, f32)> {
 
 impl ID2D1SimplifiedGeometrySink_Impl for GeometrySink_Impl {
     fn SetFillMode(&self, mode: D2D1_FILL_MODE) {
-        self.even_odd.set(mode == D2D1_FILL_MODE_ALTERNATE);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.even_odd = mode == D2D1_FILL_MODE_ALTERNATE;
     }
 
     fn SetSegmentFlags(&self, _: D2D1_PATH_SEGMENT) {}
 
     fn BeginFigure(&self, start: &Vector2, _: D2D1_FIGURE_BEGIN) {
-        self.started.set(false);
-        self.current.set((start.X, start.Y));
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        state.started = false;
+        state.current = (start.x, start.y);
     }
 
     fn AddLines(&self, points: *const Vector2, count: u32) {
@@ -600,10 +606,11 @@ impl ID2D1SimplifiedGeometrySink_Impl for GeometrySink_Impl {
             return;
         }
         let points = unsafe { std::slice::from_raw_parts(points, count as usize) };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         for p in points {
-            if self.current_is_not(p) {
-                self.going_to(p);
-                self.verbs.borrow_mut().push(OutlineVerb::Line(p.X, p.Y));
+            if state.current_is_not(p) {
+                state.going_to(p);
+                state.verbs.push(OutlineVerb::Line(p.x, p.y));
             }
         }
     }
@@ -613,23 +620,25 @@ impl ID2D1SimplifiedGeometrySink_Impl for GeometrySink_Impl {
             return;
         }
         let beziers = unsafe { std::slice::from_raw_parts(beziers, count as usize) };
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
         for b in beziers {
-            if self.current_is_not(&b.point1) || self.current_is_not(&b.point2) || self.current_is_not(&b.point3) {
-                let c = self.current.get();
-                let cubic = [c, (b.point1.X, b.point1.Y), (b.point2.X, b.point2.Y), (b.point3.X, b.point3.Y)];
-                self.going_to(&b.point3);
+            if state.current_is_not(&b.point1) || state.current_is_not(&b.point2) || state.current_is_not(&b.point3) {
+                let c = state.current;
+                let cubic = [c, (b.point1.x, b.point1.y), (b.point2.x, b.point2.y), (b.point3.x, b.point3.y)];
+                state.going_to(&b.point3);
                 let verb = match check_quadratic(&cubic) {
-                    Some((qx, qy)) => OutlineVerb::Quad(qx, qy, b.point3.X, b.point3.Y),
-                    None => OutlineVerb::Cubic(b.point1.X, b.point1.Y, b.point2.X, b.point2.Y, b.point3.X, b.point3.Y),
+                    Some((qx, qy)) => OutlineVerb::Quad(qx, qy, b.point3.x, b.point3.y),
+                    None => OutlineVerb::Cubic(b.point1.x, b.point1.y, b.point2.x, b.point2.y, b.point3.x, b.point3.y),
                 };
-                self.verbs.borrow_mut().push(verb);
+                state.verbs.push(verb);
             }
         }
     }
 
     fn EndFigure(&self, _: D2D1_FIGURE_END) {
-        if self.started.get() {
-            self.verbs.borrow_mut().push(OutlineVerb::Close);
+        let mut state = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if state.started {
+            state.verbs.push(OutlineVerb::Close);
         }
     }
 

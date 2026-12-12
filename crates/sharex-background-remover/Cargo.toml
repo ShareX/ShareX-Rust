@@ -17,4 +17,4 @@ log.workspace = true
 # the executables, where they ship.
 [target.'cfg(windows)'.dependencies]
 ort = { workspace = true, features = ["directml"] }
-windows = { version = "0.62", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
+windows = { version = "0.101", features = ["Win32_Graphics_Dxgi", "Win32_Graphics_Dxgi_Common"] }
